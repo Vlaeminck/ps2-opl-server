@@ -1,0 +1,22 @@
+[package]
+name = "ps2opl-gui"
+version.workspace = true
+edition.workspace = true
+description = "PS2 OPL Server — Plug & Play SMBv1 Desktop Application for Windows"
+
+[[bin]]
+name = "PS2OPLServer"
+path = "src/main.rs"
+
+[dependencies]
+ps2opl-smb = { path = "../ps2opl-smb" }
+ps2opl-sys = { path = "../ps2opl-sys" }
+eframe = "0.31"
+egui = "0.31"
+crossbeam-channel = "0.5"
+chrono = "0.4"
+rfd = "0.15"
+arboard = "3"
+
+[build-dependencies]
+winresource = "0.1"

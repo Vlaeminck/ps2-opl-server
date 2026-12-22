@@ -1,0 +1,14 @@
+[package]
+name = "ps2opl-smb"
+version.workspace = true
+edition.workspace = true
+description = "Native SMBv1 (NT LM 0.12) server tailored for PlayStation 2 Open PS2 Loader (OPL)"
+
+[dependencies]
+crossbeam-channel = "0.5"
+dunce = "1.0"
+chrono = "0.4"
+
+[[bin]]
+name = "ps2opl-smb-cli"
+path = "src/bin/cli.rs"
