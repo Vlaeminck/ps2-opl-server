@@ -1,5 +1,6 @@
 use egui::{Color32, RichText, Ui};
 use ps2opl_sys::fs_manager::open_in_explorer;
+use ps2opl_sys::settings::ServerMode;
 
 use crate::app::Ps2OplApp;
 use crate::theme;
@@ -8,14 +9,14 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         theme::card_frame().show(ui, |ui| {
             ui.label(
-                RichText::new("CONFIGURACIÓN DE LA APLICACIÓN Y DEL SERVIDOR SMBv1")
+                RichText::new("CONFIGURACIÓN DE LA APLICACIÓN Y MOTORES DE RED")
                     .size(18.0)
                     .strong()
                     .color(theme::PS2_CYAN),
             );
             ui.label(
                 RichText::new(
-                    "Los valores predeterminados coinciden con la configuración estándar de OPL (puerto 1024, recurso 'games', usuario 'guest', escritura habilitada).",
+                    "Modo Dual ejecuta simultáneamente UDPFS (máxima velocidad sin configurar IP) y SMBv1 (compatible con cualquier OPL clásico).",
                 )
                 .color(theme::TEXT_MUTED),
             );
@@ -25,6 +26,40 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
                 .num_columns(2)
                 .spacing([18.0, 10.0])
                 .show(ui, |ui| {
+                    ui.label(RichText::new("Modo de servidor:").strong());
+                    egui::ComboBox::from_id_salt("server_mode_combo")
+                        .selected_text(app.draft_mode.label())
+                        .width(340.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut app.draft_mode,
+                                ServerMode::Dual,
+                                ServerMode::Dual.label(),
+                            );
+                            ui.selectable_value(
+                                &mut app.draft_mode,
+                                ServerMode::UdpfsOnly,
+                                ServerMode::UdpfsOnly.label(),
+                            );
+                            ui.selectable_value(
+                                &mut app.draft_mode,
+                                ServerMode::SmbOnly,
+                                ServerMode::SmbOnly.label(),
+                            );
+                        });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Puerto UDP UDPFS (Ultra-Rápido):").strong());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut app.draft_udpfs_port).desired_width(100.0));
+                        ui.label(
+                            RichText::new("Estándar PS2 UDPFS: 62966 (0xF5F6, no cambiar salvo necesidad)")
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    ui.end_row();
+
                     ui.label(RichText::new("Puerto TCP SMBv1:").strong());
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut app.draft_port).desired_width(100.0));
@@ -85,15 +120,22 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
 
                 if ui.add(save_btn).clicked() {
                     let parsed_port = app.draft_port.trim().parse::<u16>();
+                    let parsed_udpfs = app.draft_udpfs_port.trim().parse::<u16>();
                     let parsed_lines = app.draft_max_lines.trim().parse::<usize>();
                     let ps2_ip_clean = app.draft_ps2_ip.trim().to_string();
                     let ps2_ip_valid = ps2_ip_clean.is_empty()
                         || ps2_ip_clean.parse::<std::net::Ipv4Addr>().is_ok();
 
-                    match (parsed_port, parsed_lines, ps2_ip_valid) {
-                        (Ok(port), Ok(lines), true) if port >= 1 && !app.draft_share.trim().is_empty() => {
-                            let port_changed = app.settings.smb_port != port;
+                    match (parsed_port, parsed_udpfs, parsed_lines, ps2_ip_valid) {
+                        (Ok(port), Ok(uport), Ok(lines), true)
+                            if port >= 1 && uport >= 1 && !app.draft_share.trim().is_empty() =>
+                        {
+                            let ports_changed = app.settings.smb_port != port
+                                || app.settings.udpfs_port != uport
+                                || app.settings.server_mode != app.draft_mode;
+                            app.settings.server_mode = app.draft_mode;
                             app.settings.smb_port = port;
+                            app.settings.udpfs_port = uport;
                             app.settings.share_name = app.draft_share.trim().to_string();
                             app.settings.username = if app.draft_user.trim().is_empty() {
                                 "guest".to_string()
@@ -112,16 +154,16 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
                                 app.set_toast(format!("Error guardando configuración: {}", e), theme::COLOR_RED);
                             } else {
                                 app.set_toast("Configuración guardada correctamente.", theme::COLOR_GREEN);
-                                if port_changed {
+                                if ports_changed {
                                     app.trigger_firewall_check(true);
                                 }
-                                if app.server.is_some() {
+                                if app.is_server_running() {
                                     app.stop_server();
                                     app.start_server();
                                 }
                             }
                         }
-                        (_, _, false) => {
+                        (_, _, _, false) => {
                             app.set_toast(
                                 "La IP de PS2 ingresada no es una dirección IPv4 válida (ej. 192.168.0.10).",
                                 theme::COLOR_RED,
@@ -129,7 +171,7 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
                         }
                         _ => {
                             app.set_toast(
-                                "Revisá que el puerto (1-65535), el nombre de recurso y el límite de líneas sean válidos.",
+                                "Revisá que los puertos (1-65535), el nombre de recurso y el límite de líneas sean válidos.",
                                 theme::COLOR_RED,
                             );
                         }

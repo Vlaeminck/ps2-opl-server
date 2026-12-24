@@ -5,6 +5,7 @@ use std::process::Command;
 use std::os::windows::process::CommandExt;
 
 pub const FIREWALL_RULE_NAME: &str = "PS2 OPL Server SMBv1";
+pub const FIREWALL_UDPFS_RULE_NAME: &str = "PS2 OPL Server UDPFS";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -59,12 +60,39 @@ pub enum PortStatus {
     Error(String),
 }
 
+/// Checks Windows Firewall rules for the active ServerMode (TCP SMBv1 and/or UDP UDPFS)
+/// without requiring administrator privileges via `HNetCfg.FwPolicy2`.
+pub fn check_firewall_rules(
+    smb_port: u16,
+    udpfs_port: u16,
+    check_smb: bool,
+    check_udpfs: bool,
+) -> FirewallStatus {
+    if check_smb {
+        let st = check_single_rule(FIREWALL_RULE_NAME, 6, smb_port);
+        if !st.is_ok() {
+            return st;
+        }
+    }
+    if check_udpfs {
+        let st = check_single_rule(FIREWALL_UDPFS_RULE_NAME, 17, udpfs_port);
+        if !st.is_ok() {
+            return st;
+        }
+    }
+    FirewallStatus::Configured
+}
+
 /// Checks if the Windows Firewall rule `PS2 OPL Server SMBv1` exists and allows
 /// inbound TCP on `port` (read-only, does NOT require administrator privileges).
 pub fn check_firewall_rule(port: u16) -> FirewallStatus {
+    check_single_rule(FIREWALL_RULE_NAME, 6, port)
+}
+
+fn check_single_rule(rule_name: &str, expected_proto: u8, port: u16) -> FirewallStatus {
     #[cfg(not(windows))]
     {
-        let _ = port;
+        let _ = (rule_name, expected_proto, port);
         return FirewallStatus::Unknown("Solo disponible en Windows".to_string());
     }
 
@@ -72,13 +100,13 @@ pub fn check_firewall_rule(port: u16) -> FirewallStatus {
     {
         // Use HNetCfg.FwPolicy2 COM object: works WITHOUT administrator privileges
         // and returns numeric constants independent of Windows UI language.
-        // Direction: 1 = Inbound, Action: 1 = Allow, Protocol: 6 = TCP.
+        // Direction: 1 = Inbound, Action: 1 = Allow, Protocol: 6 = TCP, 17 = UDP.
         let script = format!(
             "$fw = New-Object -ComObject HNetCfg.FwPolicy2; \
              $r = $fw.Rules | Where-Object {{ $_.Name -eq '{}' }} | Select-Object -First 1; \
              if (-not $r) {{ Write-Output 'MISSING'; exit 0 }}; \
              Write-Output ('FOUND|' + $r.Enabled + '|' + $r.Direction + '|' + $r.Action + '|' + $r.Protocol + '|' + $r.LocalPorts)",
-            FIREWALL_RULE_NAME
+            rule_name
         );
 
         let mut cmd = Command::new("powershell");
@@ -97,10 +125,10 @@ pub fn check_firewall_rule(port: u16) -> FirewallStatus {
                         let enabled = parts[0].eq_ignore_ascii_case("True");
                         let inbound = parts[1].trim() == "1";
                         let allow = parts[2].trim() == "1";
-                        let tcp = parts[3].trim() == "6";
+                        let proto_ok = parts[3].trim() == expected_proto.to_string();
                         let ports = parts[4].trim();
 
-                        if !enabled || !inbound || !allow || !tcp {
+                        if !enabled || !inbound || !allow || !proto_ok {
                             return FirewallStatus::Disabled;
                         }
                         let port_str = port.to_string();
@@ -119,13 +147,17 @@ pub fn check_firewall_rule(port: u16) -> FirewallStatus {
     }
 }
 
-/// Creates or updates the identifiable Windows Firewall rule `PS2 OPL Server SMBv1`
-/// requesting UAC elevation (`runas`) ONLY for this action.
+/// Creates or updates both Windows Firewall rules (`PS2 OPL Server SMBv1` TCP and
+/// `PS2 OPL Server UDPFS` UDP) requesting a single UAC prompt (`runas`).
 /// Never disables the firewall and never enables Windows SMBv1.
-pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Result<(), String> {
+pub fn configure_firewall_rules_elevated(
+    smb_port: u16,
+    udpfs_port: u16,
+    scope: FirewallScope,
+) -> Result<(), String> {
     #[cfg(not(windows))]
     {
-        let _ = (port, scope);
+        let _ = (smb_port, udpfs_port, scope);
         return Err("Solo disponible en Windows".to_string());
     }
 
@@ -135,14 +167,19 @@ pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Resu
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
         let remote_ip = scope.netsh_remoteip();
-        // Delete any old rule with the same name and create a clean inbound Private TCP Allow rule
         let cmd_args = format!(
-            "/c netsh advfirewall firewall delete rule name=\"{name}\" >nul 2>&1 & \
-             netsh advfirewall firewall add rule name=\"{name}\" dir=in action=allow protocol=TCP \
-             localport={port} profile=private remoteip={remote} \
-             description=\"Permite conexiones SMBv1 de Open PS2 Loader desde la red local.\"",
-            name = FIREWALL_RULE_NAME,
-            port = port,
+            "/c netsh advfirewall firewall delete rule name=\"{smb_name}\" >nul 2>&1 & \
+             netsh advfirewall firewall add rule name=\"{smb_name}\" dir=in action=allow protocol=TCP \
+             localport={smb_port} profile=private remoteip={remote} \
+             description=\"Permite conexiones SMBv1 de Open PS2 Loader desde la red local.\" & \
+             netsh advfirewall firewall delete rule name=\"{udp_name}\" >nul 2>&1 & \
+             netsh advfirewall firewall add rule name=\"{udp_name}\" dir=in action=allow protocol=UDP \
+             localport={udp_port} profile=private remoteip={remote} \
+             description=\"Permite conexiones UDPFS de alta velocidad para PlayStation 2 desde la red local.\"",
+            smb_name = FIREWALL_RULE_NAME,
+            udp_name = FIREWALL_UDPFS_RULE_NAME,
+            smb_port = smb_port,
+            udp_port = udpfs_port,
             remote = remote_ip
         );
 
@@ -161,7 +198,6 @@ pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Resu
             )
         };
 
-        // ShellExecuteW returns > 32 on success
         if (res as isize) <= 32 {
             return Err(
                 "No se completó la autorización UAC para configurar el Firewall de Windows."
@@ -170,6 +206,10 @@ pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Resu
         }
         Ok(())
     }
+}
+
+pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Result<(), String> {
+    configure_firewall_rules_elevated(port, crate::settings::DEFAULT_UDPFS_PORT, scope)
 }
 
 /// Checks if TCP `port` is occupied by another process (reporting PID and executable name),

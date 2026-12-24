@@ -11,14 +11,15 @@ use egui::{Color32, RichText};
 use ps2opl_smb::{MetricsSnapshot, SmbServerConfig, SmbServerHandle};
 use ps2opl_sys::diagnostics::{run_diagnostics, DiagnosticReport};
 use ps2opl_sys::firewall::{
-    check_firewall_rule, check_port_availability, configure_firewall_rule_elevated, FirewallScope,
-    FirewallStatus, PortStatus,
+    check_firewall_rules, check_port_availability, configure_firewall_rules_elevated,
+    FirewallScope, FirewallStatus, PortStatus,
 };
 use ps2opl_sys::fs_manager::{ensure_opl_structure, query_volume_info, scan_library, LibrarySnapshot};
 use ps2opl_sys::logging::{LogCategory, LogEntry, LogManager};
 use ps2opl_sys::network::{list_lan_adapters, select_best_adapter, NetworkAdapter};
 use ps2opl_sys::opl_assistant::OplConfigView;
-use ps2opl_sys::settings::{AppPaths, AppSettings};
+use ps2opl_sys::settings::{AppPaths, AppSettings, ServerMode};
+use ps2opl_udpfs::{UdpfsServerConfig, UdpfsServerHandle};
 
 use crate::{theme, views};
 
@@ -53,7 +54,9 @@ pub struct Ps2OplApp {
 
     pub active_tab: ActiveTab,
     pub server: Option<SmbServerHandle>,
+    pub udpfs_server: Option<UdpfsServerHandle>,
     pub server_state: ServerState,
+    pub active_protocol: Option<&'static str>,
     pub allow_write_atomic: Arc<AtomicBool>,
     pub bound_ip: Option<Ipv4Addr>,
 
@@ -65,11 +68,12 @@ pub struct Ps2OplApp {
     pub diagnostics_running: bool,
     pub last_net_poll: Instant,
 
-    // Live metrics & rolling transfer speed
+    // Live metrics & rolling transfer speed + Peak speed
     pub last_metrics: Option<MetricsSnapshot>,
     pub last_speed_sample: Instant,
     pub prev_total_bytes: u64,
     pub transfer_speed_bps: f64,
+    pub peak_speed_bps: f64,
 
     // Real-time log console state
     pub log_entries: VecDeque<LogEntry>,
@@ -79,7 +83,9 @@ pub struct Ps2OplApp {
     pub show_debug_logs: bool,
 
     // Settings editor draft fields
+    pub draft_mode: ServerMode,
     pub draft_port: String,
+    pub draft_udpfs_port: String,
     pub draft_share: String,
     pub draft_user: String,
     pub draft_ps2_ip: String,
@@ -151,7 +157,9 @@ impl Ps2OplApp {
         }
 
         let mut app = Self {
+            draft_mode: settings.server_mode,
             draft_port: settings.smb_port.to_string(),
+            draft_udpfs_port: settings.udpfs_port.to_string(),
             draft_share: settings.share_name.clone(),
             draft_user: settings.username.clone(),
             draft_ps2_ip: settings.allowed_ps2_ip.clone().unwrap_or_default(),
@@ -162,7 +170,9 @@ impl Ps2OplApp {
             log_mgr,
             active_tab: ActiveTab::Dashboard,
             server: None,
+            udpfs_server: None,
             server_state: ServerState::Stopped,
+            active_protocol: None,
             allow_write_atomic,
             bound_ip: None,
             adapters: Vec::new(),
@@ -175,6 +185,7 @@ impl Ps2OplApp {
             last_speed_sample: Instant::now(),
             prev_total_bytes: 0,
             transfer_speed_bps: 0.0,
+            peak_speed_bps: 0.0,
             log_entries: VecDeque::with_capacity(2048),
             filter_category: None,
             search_query: String::new(),
@@ -191,6 +202,10 @@ impl Ps2OplApp {
         app.trigger_firewall_check(true);
         app.trigger_library_scan(true);
         app
+    }
+
+    pub fn is_server_running(&self) -> bool {
+        self.server.is_some() || self.udpfs_server.is_some()
     }
 
     pub fn selected_adapter(&self) -> Option<&NetworkAdapter> {
@@ -252,14 +267,20 @@ impl Ps2OplApp {
     pub fn trigger_firewall_check(&mut self, log_result: bool) {
         let tx = self.bg_tx.clone();
         let logger = self.log_mgr.logger.clone();
-        let port = self.settings.smb_port;
+        let smb_port = self.settings.smb_port;
+        let udpfs_port = self.settings.udpfs_port;
+        let check_smb = self.settings.server_mode.uses_smb();
+        let check_udpfs = self.settings.server_mode.uses_udpfs();
         thread::spawn(move || {
-            let status = check_firewall_rule(port);
+            let status = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
             if log_result {
                 match &status {
                     FirewallStatus::Configured => logger.success(
                         LogCategory::Firewall,
-                        format!("Regla de entrada verificada para TCP {}.", port),
+                        format!(
+                            "Reglas de entrada verificadas (TCP {} / UDP {}).",
+                            smb_port, udpfs_port
+                        ),
                     ),
                     other => logger.warn(
                         LogCategory::Firewall,
@@ -276,34 +297,39 @@ impl Ps2OplApp {
             Some(ip) => FirewallScope::SpecificIp(ip),
             None => FirewallScope::LocalSubnet,
         };
+        let smb_port = self.settings.smb_port;
+        let udpfs_port = self.settings.udpfs_port;
+        let check_smb = self.settings.server_mode.uses_smb();
+        let check_udpfs = self.settings.server_mode.uses_udpfs();
         self.log_mgr.logger.info(
             LogCategory::Firewall,
             format!(
-                "Solicitando autorización UAC para crear regla TCP {} (perfil Privado)...",
-                self.settings.smb_port
+                "Solicitando autorización UAC para crear reglas TCP {} + UDP {} (perfil Privado)...",
+                smb_port, udpfs_port
             ),
         );
-        match configure_firewall_rule_elevated(self.settings.smb_port, scope) {
+        match configure_firewall_rules_elevated(smb_port, udpfs_port, scope) {
             Ok(()) => {
                 self.set_toast(
-                    "Regla de Firewall enviada. Verificando en unos segundos...",
+                    "Reglas de Firewall enviadas (SMBv1 + UDPFS). Verificando...",
                     theme::COLOR_INFO,
                 );
-                // Poll several times in case the user takes a few seconds to accept the UAC prompt
                 let tx = self.bg_tx.clone();
                 let logger = self.log_mgr.logger.clone();
-                let port = self.settings.smb_port;
                 thread::spawn(move || {
                     let mut final_st = FirewallStatus::Missing;
                     for wait_ms in [1800u64, 2500, 3500] {
                         thread::sleep(Duration::from_millis(wait_ms));
-                        let st = check_firewall_rule(port);
+                        let st = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
                         final_st = st.clone();
                         let _ = tx.send(BgResult::Firewall(st));
                         if final_st.is_ok() {
                             logger.success(
                                 LogCategory::Firewall,
-                                format!("Regla 'PS2 OPL Server SMBv1' aplicada para TCP {}.", port),
+                                format!(
+                                    "Reglas 'PS2 OPL Server' aplicadas para TCP {} y UDP {}.",
+                                    smb_port, udpfs_port
+                                ),
                             );
                             return;
                         }
@@ -364,7 +390,7 @@ impl Ps2OplApp {
         let logger = self.log_mgr.logger.clone();
         let settings = self.settings.clone();
         let adapter = self.selected_adapter().cloned();
-        let running = self.server.is_some();
+        let running = self.is_server_running();
         let metrics = self.last_metrics.clone();
 
         thread::spawn(move || {
@@ -394,7 +420,7 @@ impl Ps2OplApp {
     }
 
     pub fn set_games_folder(&mut self, folder: PathBuf) {
-        let was_running = self.server.is_some();
+        let was_running = self.is_server_running();
         if was_running {
             self.stop_server();
         }
@@ -427,7 +453,7 @@ impl Ps2OplApp {
     }
 
     pub fn start_server(&mut self) {
-        if self.server.is_some() {
+        if self.is_server_running() {
             return;
         }
         self.server_state = ServerState::Starting;
@@ -454,106 +480,141 @@ impl Ps2OplApp {
             }
         }
 
-        // If the chosen Ethernet adapter is currently disconnected (e.g. PS2 powered off on direct cable),
-        // bind on 0.0.0.0 (still restricted to adapter's LAN subnet!) so OPL connects immediately upon power-on.
         let bind_ip = if adapter.is_up {
             adapter.ipv4
         } else {
             self.log_mgr.logger.info(
                 LogCategory::Network,
                 format!(
-                    "Adaptador {} ({}) sin enlace aún (PS2 apagada). Escuchando en 0.0.0.0:{} listo para cuando enciendas la PS2.",
-                    adapter.friendly_name, adapter.ipv4, self.settings.smb_port
+                    "Adaptador {} ({}) sin enlace aún (PS2 apagada). Escuchando en 0.0.0.0 listo para cuando enciendas la PS2.",
+                    adapter.friendly_name, adapter.ipv4
                 ),
             );
             Ipv4Addr::UNSPECIFIED
         };
 
-        // Check port conflict before binding to give a human-friendly PID explanation
-        match check_port_availability(bind_ip, self.settings.smb_port, false) {
-            PortStatus::Available => {}
-            PortStatus::InUseByProcess { pid, process_name } => {
-                let msg = format!(
-                    "Puerto TCP {} ocupado por '{}' (PID {}). Cerralo o elegí otro puerto en Configuración.",
-                    self.settings.smb_port, process_name, pid
-                );
-                self.server_state = ServerState::Error(msg.clone());
-                self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
-                self.set_toast(msg, theme::COLOR_RED);
-                return;
-            }
-            PortStatus::WindowsExcludedOrBlocked => {
-                let msg = format!(
-                    "Windows tiene reservado el puerto {} (rango excluido). Cambiá el puerto a 1111 en Configuración.",
-                    self.settings.smb_port
-                );
-                self.server_state = ServerState::Error(msg.clone());
-                self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
-                self.set_toast(msg, theme::COLOR_RED);
-                return;
-            }
-            PortStatus::Error(e) => {
-                let msg = format!("No se pudo verificar el puerto {}: {}", self.settings.smb_port, e);
-                self.server_state = ServerState::Error(msg.clone());
-                self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
-                self.set_toast(msg, theme::COLOR_RED);
-                return;
-            }
-        }
-
         self.allow_write_atomic
             .store(self.settings.allow_write, Ordering::SeqCst);
 
-        let cfg = SmbServerConfig {
-            bind_ip: IpAddr::V4(bind_ip),
-            port: self.settings.smb_port,
-            share_name: self.settings.share_name.clone(),
-            share_root: self.settings.games_root.clone(),
-            allow_write: Arc::clone(&self.allow_write_atomic),
-            restrict_to_lan: self.settings.restrict_to_lan,
-            lan_subnet: Some((adapter.ipv4, adapter.subnet_mask)),
-            allowed_client_ip: self.settings.parsed_allowed_ps2_ip(),
-            credentials: None, // OPL guest mode with empty password
-        };
-
-        match SmbServerHandle::start(cfg, Some(self.log_mgr.smb_tx.clone())) {
-            Ok(handle) => {
-                self.bound_ip = Some(adapter.ipv4);
-                self.server = Some(handle);
-                self.server_state = ServerState::Listening;
-                self.prev_total_bytes = 0;
-                self.transfer_speed_bps = 0.0;
-                self.last_speed_sample = Instant::now();
-                self.ip_changed_banner = None;
-                self.set_toast(
-                    format!(
-                        "Servidor SMBv1 activo en {}:{}",
-                        adapter.ipv4, self.settings.smb_port
-                    ),
-                    theme::COLOR_GREEN,
-                );
+        // 1. Start SMBv1 engine if enabled
+        if self.settings.server_mode.uses_smb() {
+            match check_port_availability(bind_ip, self.settings.smb_port, false) {
+                PortStatus::Available => {}
+                PortStatus::InUseByProcess { pid, process_name } => {
+                    let msg = format!(
+                        "Puerto TCP {} ocupado por '{}' (PID {}). Cerralo o elegí otro puerto en Configuración.",
+                        self.settings.smb_port, process_name, pid
+                    );
+                    self.server_state = ServerState::Error(msg.clone());
+                    self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
+                    self.set_toast(msg, theme::COLOR_RED);
+                    return;
+                }
+                PortStatus::WindowsExcludedOrBlocked => {
+                    let msg = format!(
+                        "Windows tiene reservado el puerto {} (rango excluido). Cambiá el puerto a 1111 en Configuración.",
+                        self.settings.smb_port
+                    );
+                    self.server_state = ServerState::Error(msg.clone());
+                    self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
+                    self.set_toast(msg, theme::COLOR_RED);
+                    return;
+                }
+                PortStatus::Error(e) => {
+                    let msg = format!("No se pudo verificar el puerto {}: {}", self.settings.smb_port, e);
+                    self.server_state = ServerState::Error(msg.clone());
+                    self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
+                    self.set_toast(msg, theme::COLOR_RED);
+                    return;
+                }
             }
-            Err(e) => {
-                let msg = format!(
-                    "No se pudo iniciar el servidor en {}:{}: {}",
-                    bind_ip, self.settings.smb_port, e
-                );
-                self.server_state = ServerState::Error(msg.clone());
-                self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
-                self.set_toast(msg, theme::COLOR_RED);
+
+            let cfg = SmbServerConfig {
+                bind_ip: IpAddr::V4(bind_ip),
+                port: self.settings.smb_port,
+                share_name: self.settings.share_name.clone(),
+                share_root: self.settings.games_root.clone(),
+                allow_write: Arc::clone(&self.allow_write_atomic),
+                restrict_to_lan: self.settings.restrict_to_lan,
+                lan_subnet: Some((adapter.ipv4, adapter.subnet_mask)),
+                allowed_client_ip: self.settings.parsed_allowed_ps2_ip(),
+                credentials: None,
+            };
+
+            match SmbServerHandle::start(cfg, Some(self.log_mgr.smb_tx.clone())) {
+                Ok(handle) => self.server = Some(handle),
+                Err(e) => {
+                    let msg = format!(
+                        "No se pudo iniciar SMBv1 en {}:{}: {}",
+                        bind_ip, self.settings.smb_port, e
+                    );
+                    self.server_state = ServerState::Error(msg.clone());
+                    self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
+                    self.set_toast(msg, theme::COLOR_RED);
+                    return;
+                }
             }
         }
+
+        // 2. Start UDPFS ultra-speed engine if enabled (binds 0.0.0.0 so broadcast DISCOVERY arrives)
+        if self.settings.server_mode.uses_udpfs() {
+            let ucfg = UdpfsServerConfig {
+                bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                port: self.settings.udpfs_port,
+                share_root: self.settings.games_root.clone(),
+                allow_write: Arc::clone(&self.allow_write_atomic),
+                restrict_to_lan: self.settings.restrict_to_lan,
+                lan_subnet: Some((adapter.ipv4, adapter.subnet_mask)),
+                allowed_client_ip: self.settings.parsed_allowed_ps2_ip(),
+            };
+            match UdpfsServerHandle::start(ucfg, Some(self.log_mgr.smb_tx.clone())) {
+                Ok(handle) => self.udpfs_server = Some(handle),
+                Err(e) => {
+                    self.stop_server();
+                    let msg = format!(
+                        "No se pudo iniciar UDPFS en UDP {}: {}",
+                        self.settings.udpfs_port, e
+                    );
+                    self.server_state = ServerState::Error(msg.clone());
+                    self.log_mgr.logger.error(LogCategory::Smb, msg.clone());
+                    self.set_toast(msg, theme::COLOR_RED);
+                    return;
+                }
+            }
+        }
+
+        self.bound_ip = Some(adapter.ipv4);
+        self.server_state = ServerState::Listening;
+        self.active_protocol = None;
+        self.prev_total_bytes = 0;
+        self.transfer_speed_bps = 0.0;
+        self.peak_speed_bps = 0.0;
+        self.last_speed_sample = Instant::now();
+        self.ip_changed_banner = None;
+        self.set_toast(
+            format!(
+                "Servidor activo ({}) en {}",
+                self.settings.server_mode.short_label(),
+                adapter.ipv4
+            ),
+            theme::COLOR_GREEN,
+        );
     }
 
     pub fn stop_server(&mut self) {
         if let Some(handle) = self.server.take() {
             handle.stop();
         }
+        if let Some(handle) = self.udpfs_server.take() {
+            handle.stop();
+        }
         self.bound_ip = None;
+        self.active_protocol = None;
         self.last_metrics = None;
         self.transfer_speed_bps = 0.0;
+        self.peak_speed_bps = 0.0;
         self.server_state = ServerState::Stopped;
-        self.set_toast("Servidor SMBv1 detenido.", theme::COLOR_GRAY);
+        self.set_toast("Servidor detenido.", theme::COLOR_GRAY);
     }
 
     pub fn apply_write_toggle(&mut self, allow: bool) {
@@ -589,7 +650,7 @@ impl Ps2OplApp {
                     let new_ip = self.selected_adapter().map(|a| a.ipv4);
 
                     // Detect IP change while server is active and restart listener cleanly
-                    if self.server.is_some() && prev_ip != new_ip {
+                    if self.is_server_running() && prev_ip != new_ip {
                         if let Some(ip) = new_ip {
                             let notice = format!(
                                 "Cambio de IP detectado ({} -> {}). Servidor reiniciado en la nueva dirección. Actualizá la IP en OPL si corresponde.",
@@ -633,24 +694,78 @@ impl Ps2OplApp {
             self.trigger_network_refresh(false);
         }
 
-        // 4. Update live server metrics & PS2 real connection state
-        if let Some(ref handle) = self.server {
-            let snap = handle.metrics();
+        // 4. Update combined live metrics from SMBv1 and/or UDPFS engines
+        if self.is_server_running() {
+            let smb_m = self.server.as_ref().map(|h| h.metrics());
+            let udp_m = self.udpfs_server.as_ref().map(|h| h.metrics());
+
+            let mut combined = MetricsSnapshot {
+                bytes_read: 0,
+                bytes_written: 0,
+                requests_processed: 0,
+                errors: 0,
+                active_connections: 0,
+                uptime: Duration::ZERO,
+                connected_clients: Vec::new(),
+            };
+
+            let mut connected_label: Option<(String, &'static str)> = None;
+
+            if let Some(u) = udp_m {
+                combined.bytes_read = combined.bytes_read.saturating_add(u.bytes_read);
+                combined.bytes_written = combined.bytes_written.saturating_add(u.bytes_written);
+                combined.requests_processed = combined
+                    .requests_processed
+                    .saturating_add(u.requests_processed);
+                combined.errors = combined.errors.saturating_add(u.errors);
+                combined.active_connections = combined
+                    .active_connections
+                    .saturating_add(u.active_connections);
+                combined.uptime = combined.uptime.max(u.uptime);
+                if let Some(c) = u.connected_clients.first() {
+                    connected_label = Some((c.addr.ip().to_string(), "UDPFS"));
+                }
+                combined.connected_clients.extend(u.connected_clients);
+            }
+            if let Some(s) = smb_m {
+                combined.bytes_read = combined.bytes_read.saturating_add(s.bytes_read);
+                combined.bytes_written = combined.bytes_written.saturating_add(s.bytes_written);
+                combined.requests_processed = combined
+                    .requests_processed
+                    .saturating_add(s.requests_processed);
+                combined.errors = combined.errors.saturating_add(s.errors);
+                combined.active_connections = combined
+                    .active_connections
+                    .saturating_add(s.active_connections);
+                combined.uptime = combined.uptime.max(s.uptime);
+                if connected_label.is_none() {
+                    if let Some(c) = s.connected_clients.first() {
+                        connected_label = Some((c.addr.ip().to_string(), "SMBv1"));
+                    }
+                }
+                combined.connected_clients.extend(s.connected_clients);
+            }
+
             let elapsed = self.last_speed_sample.elapsed().as_secs_f64();
             if elapsed >= 0.5 {
-                let total = snap.bytes_read.saturating_add(snap.bytes_written);
+                let total = combined.bytes_read.saturating_add(combined.bytes_written);
                 let delta = total.saturating_sub(self.prev_total_bytes);
                 self.transfer_speed_bps = delta as f64 / elapsed;
+                if self.transfer_speed_bps > self.peak_speed_bps {
+                    self.peak_speed_bps = self.transfer_speed_bps;
+                }
                 self.prev_total_bytes = total;
                 self.last_speed_sample = Instant::now();
             }
 
-            if let Some(client) = snap.connected_clients.first() {
-                self.server_state = ServerState::Ps2Connected(client.addr.ip().to_string());
+            if let Some((ip, proto)) = connected_label {
+                self.active_protocol = Some(proto);
+                self.server_state = ServerState::Ps2Connected(format!("{} · {}", ip, proto));
             } else {
+                self.active_protocol = None;
                 self.server_state = ServerState::Listening;
             }
-            self.last_metrics = Some(snap);
+            self.last_metrics = Some(combined);
         }
 
         // 5. Clear expired toast after 4 seconds
@@ -694,7 +809,7 @@ impl eframe::App for Ps2OplApp {
                                     .color(theme::TEXT_PRIMARY),
                             );
                             ui.label(
-                                RichText::new("SMBv1 Nativo")
+                                RichText::new("v2.0 · UDPFS + SMBv1")
                                     .size(12.0)
                                     .color(theme::PS2_CYAN),
                             );
@@ -741,7 +856,7 @@ impl eframe::App for Ps2OplApp {
 
                     // Right side: Live Status Indicator + Big Primary Start/Stop Button
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let is_running = self.server.is_some();
+                        let is_running = self.is_server_running();
                         let main_btn = if is_running {
                             egui::Button::new(
                                 RichText::new("DETENER SERVIDOR")

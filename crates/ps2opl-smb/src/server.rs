@@ -399,12 +399,17 @@ fn serve_connection(mut stream: TcpStream, peer: SocketAddr, ctx: Arc<ServerCont
             ));
         }
 
+        let reply_data: &[u8] = match &reply.data {
+            handlers::ReplyData::Inline(v) => v.as_slice(),
+            handlers::ReplyData::IoBuf(len) => &conn.io_buf[..*len],
+        };
+
         if let Err(e) = send_smb_reply(
             &mut stream,
             &mut conn.send_buf,
             &hdr,
             &reply.params,
-            &reply.data,
+            reply_data,
         ) {
             ctx.metrics.errors.fetch_add(1, Ordering::Relaxed);
             ctx.emit(SmbEvent::smb(

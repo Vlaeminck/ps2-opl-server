@@ -4,7 +4,7 @@ use std::path::Path;
 
 use ps2opl_smb::MetricsSnapshot;
 
-use crate::firewall::{check_firewall_rule, check_port_availability, FirewallStatus, PortStatus};
+use crate::firewall::{check_firewall_rules, check_port_availability, FirewallStatus, PortStatus};
 use crate::fs_manager::{scan_library, DiskStatus};
 use crate::network::{is_invalid_lan_ip, NetworkAdapter};
 use crate::settings::AppSettings;
@@ -305,32 +305,48 @@ pub fn run_diagnostics(
         }
     }
 
-    // 7. SMB Server listener status
+    // 7. Server listener status (Dual / UDPFS / SMBv1)
     items.push(if server_running {
         DiagnosticItem {
-            title: "Servidor SMBv1".to_string(),
+            title: format!("Servidor ({})", settings.server_mode.short_label()),
             state: CheckState::Ok,
-            detail: format!("Escuchando en {}:{}", bind_ip, settings.smb_port),
+            detail: match settings.server_mode {
+                crate::settings::ServerMode::Dual => format!(
+                    "Escuchando UDPFS en UDP {} y SMBv1 en {}:{}",
+                    settings.udpfs_port, bind_ip, settings.smb_port
+                ),
+                crate::settings::ServerMode::UdpfsOnly => {
+                    format!("Escuchando UDPFS en UDP {} (auto-descubrimiento)", settings.udpfs_port)
+                }
+                crate::settings::ServerMode::SmbOnly => {
+                    format!("Escuchando SMBv1 en {}:{}", bind_ip, settings.smb_port)
+                }
+            },
             solution: None,
         }
     } else {
         DiagnosticItem {
-            title: "Servidor SMBv1".to_string(),
+            title: format!("Servidor ({})", settings.server_mode.short_label()),
             state: CheckState::Warning,
             detail: "El servidor está detenido actualmente.".to_string(),
             solution: Some("Presioná 'INICIAR SERVIDOR' en la pantalla principal.".to_string()),
         }
     });
 
-    // 8. Windows Firewall
-    match check_firewall_rule(settings.smb_port) {
+    // 8. Windows Firewall (TCP SMBv1 + UDP UDPFS)
+    match check_firewall_rules(
+        settings.smb_port,
+        settings.udpfs_port,
+        settings.server_mode.uses_smb(),
+        settings.server_mode.uses_udpfs(),
+    ) {
         FirewallStatus::Configured => {
             items.push(DiagnosticItem {
                 title: "Firewall de Windows".to_string(),
                 state: CheckState::Ok,
                 detail: format!(
-                    "Regla 'PS2 OPL Server SMBv1' activa para TCP {}.",
-                    settings.smb_port
+                    "Reglas activas en perfil Privado (TCP {} / UDP {}).",
+                    settings.smb_port, settings.udpfs_port
                 ),
                 solution: None,
             });
@@ -341,7 +357,7 @@ pub fn run_diagnostics(
                 state: CheckState::Error,
                 detail: other.label(),
                 solution: Some(
-                    "Presioná 'Configurar Firewall' para crear la regla entrante TCP en perfil Privado (solo pedirá autorización UAC una vez)."
+                    "Presioná 'Configurar Firewall' para crear las reglas entrantes TCP/UDP en perfil Privado (un solo permiso UAC)."
                         .to_string(),
                 ),
             });

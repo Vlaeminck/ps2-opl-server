@@ -42,6 +42,21 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
 
         ui.add_space(10.0);
 
+        // Ultra-Speed UDPFS Mode Callout
+        theme::alert_frame(theme::COLOR_GREEN).show(ui, |ui| {
+            ui.label(
+                RichText::new("MODO ULTRA-RÁPIDO UDPFS (5.5 a 10 MB/s — Sin configurar IP)")
+                    .strong()
+                    .size(15.0)
+                    .color(theme::COLOR_GREEN),
+            );
+            ui.label(
+                "Si usás nuestra compilación OPNPS2LD-PS2OPLServer.ELF (o RiptOPL / Neutrino con UDPFS), solo activá UDPFS en Settings de OPL y presioná INICIAR SERVIDOR en esta PC: la PS2 descubre el servidor automáticamente por broadcast en UDP 62966 y carga directo desde C:\\PS2SMB con hasta 3x-5x más velocidad y menos RAM del IOP que SMBv1.",
+            );
+        });
+
+        ui.add_space(10.0);
+
         // Visual Mock of OPL Network Config Screen with THIS PC's live values
         theme::card_frame().show(ui, |ui| {
             ui.label(

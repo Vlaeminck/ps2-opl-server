@@ -7,8 +7,43 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GAMES_ROOT: &str = r"C:\PS2SMB";
 pub const DEFAULT_SMB_PORT: u16 = 1024;
+pub const DEFAULT_UDPFS_PORT: u16 = 62966; // 0xF5F6
 pub const DEFAULT_SHARE_NAME: &str = "games";
 pub const DEFAULT_USERNAME: &str = "guest";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ServerMode {
+    #[default]
+    Dual,
+    UdpfsOnly,
+    SmbOnly,
+}
+
+impl ServerMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ServerMode::Dual => "Dual: UDPFS (Ultra-Rápido) + SMBv1 (Clásico)",
+            ServerMode::UdpfsOnly => "Solo UDPFS (Máxima velocidad · UDP 62966)",
+            ServerMode::SmbOnly => "Solo SMBv1 (OPL clásico · TCP 1024)",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            ServerMode::Dual => "Dual (UDPFS + SMBv1)",
+            ServerMode::UdpfsOnly => "UDPFS",
+            ServerMode::SmbOnly => "SMBv1",
+        }
+    }
+
+    pub fn uses_smb(&self) -> bool {
+        matches!(self, ServerMode::Dual | ServerMode::SmbOnly)
+    }
+
+    pub fn uses_udpfs(&self) -> bool {
+        matches!(self, ServerMode::Dual | ServerMode::UdpfsOnly)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,7 +51,9 @@ pub struct AppSettings {
     pub games_root: PathBuf,
     pub games_volume_serial: Option<u32>,
     pub games_volume_label: Option<String>,
+    pub server_mode: ServerMode,
     pub smb_port: u16,
+    pub udpfs_port: u16,
     pub share_name: String,
     pub username: String,
     pub allow_write: bool,
@@ -33,7 +70,9 @@ impl Default for AppSettings {
             games_root: PathBuf::from(DEFAULT_GAMES_ROOT),
             games_volume_serial: None,
             games_volume_label: None,
+            server_mode: ServerMode::Dual,
             smb_port: DEFAULT_SMB_PORT,
+            udpfs_port: DEFAULT_UDPFS_PORT,
             share_name: DEFAULT_SHARE_NAME.to_string(),
             username: DEFAULT_USERNAME.to_string(),
             allow_write: true,

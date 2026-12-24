@@ -188,7 +188,7 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
         if let Some(new_pref) = chosen_id {
             app.settings.preferred_adapter_id = new_pref;
             let _ = app.paths.save_settings(&app.settings);
-            if app.server.is_some() {
+            if app.is_server_running() {
                 app.stop_server();
                 app.start_server();
             }
@@ -226,8 +226,14 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
                 ui.label(RichText::new(ip_str).monospace().strong().color(theme::PS2_CYAN));
                 ui.end_row();
 
-                ui.label(RichText::new("Puerto / Enlace:").color(theme::TEXT_MUTED));
-                ui.label(format!("TCP {} · {}", app.settings.smb_port, speed_str));
+                ui.label(RichText::new("Puertos / Motor:").color(theme::TEXT_MUTED));
+                ui.label(format!(
+                    "{} · TCP {} / UDP {} · {}",
+                    app.settings.server_mode.short_label(),
+                    app.settings.smb_port,
+                    app.settings.udpfs_port,
+                    speed_str
+                ));
                 ui.end_row();
 
                 ui.label(RichText::new("Firewall:").color(theme::TEXT_MUTED));
@@ -265,7 +271,7 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
                 ui.end_row();
             });
 
-        // Live transfer metrics when running
+        // Live transfer metrics + Peak MB/s when running
         if let Some(ref m) = app.last_metrics {
             ui.add_space(6.0);
             ui.separator();
@@ -274,8 +280,9 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{:.2} MB/s | Leído: {} | Escrito: {} | Req: {} | {}",
+                        "{:.2} MB/s (Pico: {:.2} MB/s) | Leído: {} | Escrito: {} | Req: {} | {}",
                         app.transfer_speed_bps / 1_048_576.0,
+                        app.peak_speed_bps / 1_048_576.0,
                         format_bytes(m.bytes_read),
                         format_bytes(m.bytes_written),
                         m.requests_processed,
@@ -285,6 +292,9 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
                     .monospace()
                     .color(theme::TEXT_MUTED),
                 );
+                if app.peak_speed_bps > 0.0 && ui.small_button("Reset pico").clicked() {
+                    app.peak_speed_bps = 0.0;
+                }
             });
         }
     });
@@ -376,6 +386,19 @@ fn show_opl_card(ui: &mut Ui, app: &mut Ps2OplApp) {
             });
         });
         ui.separator();
+
+        if app.settings.server_mode.uses_udpfs() {
+            ui.label(
+                RichText::new(format!(
+                    "UDPFS Ultra-Rápido: Auto-descubrimiento en UDP {} (sin IP)",
+                    app.settings.udpfs_port
+                ))
+                .size(12.0)
+                .strong()
+                .color(theme::COLOR_GREEN),
+            );
+            ui.add_space(3.0);
+        }
 
         let mut copy_req: Option<(String, &'static str)> = None;
 

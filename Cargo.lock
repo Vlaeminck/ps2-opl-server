@@ -2467,6 +2467,7 @@ dependencies = [
  "egui",
  "ps2opl-smb",
  "ps2opl-sys",
+ "ps2opl-udpfs",
  "rfd",
  "winresource",
 ]
@@ -2491,6 +2492,16 @@ dependencies = [
  "serde",
  "toml 0.8.23",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "ps2opl-udpfs"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "dunce",
+ "ps2opl-smb",
 ]
 
 [[package]]

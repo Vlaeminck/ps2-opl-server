@@ -15,6 +15,8 @@ use crate::share::{path_is_inside, paths_equal_ci, Share};
 
 #[cfg(windows)]
 const WIN_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004; // READ | WRITE | DELETE
+#[cfg(windows)]
+const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 
 /// Open file or directory handle associated with an SMB FID.
 ///
@@ -48,7 +50,10 @@ impl OpenFile {
         let mut opts = OpenOptions::new();
         opts.read(true);
         #[cfg(windows)]
-        opts.share_mode(WIN_SHARE_ALL);
+        {
+            opts.share_mode(WIN_SHARE_ALL);
+            opts.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+        }
 
         let file = opts.open(&path)?;
         let size = file.metadata()?.len();

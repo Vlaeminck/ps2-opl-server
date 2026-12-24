@@ -7,10 +7,16 @@ use crate::server::ServerContext;
 use crate::session::{ConnState, OpenFile, SearchState, TreeTarget};
 use crate::{EventLevel, SmbEvent};
 
+pub enum ReplyData {
+    Inline(Vec<u8>),
+    /// Zero-copy slice into `conn.io_buf[..len]` (used on READ_ANDX hot path)
+    IoBuf(usize),
+}
+
 pub struct Reply {
     pub status: u32,
     pub params: Vec<u8>,
-    pub data: Vec<u8>,
+    pub data: ReplyData,
     pub uid_override: Option<u16>,
     pub tid_override: Option<u16>,
 }
@@ -20,7 +26,17 @@ impl Reply {
         Self {
             status: STATUS_SUCCESS,
             params,
-            data,
+            data: ReplyData::Inline(data),
+            uid_override: None,
+            tid_override: None,
+        }
+    }
+
+    pub fn ok_io_buf(params: Vec<u8>, len: usize) -> Self {
+        Self {
+            status: STATUS_SUCCESS,
+            params,
+            data: ReplyData::IoBuf(len),
             uid_override: None,
             tid_override: None,
         }
@@ -30,7 +46,7 @@ impl Reply {
         Self {
             status,
             params: Vec::new(),
-            data: Vec::new(),
+            data: ReplyData::Inline(Vec::new()),
             uid_override: None,
             tid_override: None,
         }
@@ -667,8 +683,8 @@ fn h_read_andx(ctx: &ServerContext, conn: &mut ConnState, req: &SmbRequest<'_>) 
     params.extend_from_slice(&[0u8; 6]); // Reserved2
     debug_assert_eq!(params.len(), 24);
 
-    let data = conn.io_buf[..read_n].to_vec();
-    Reply::ok(params, data)
+    // Zero-copy hot path: send directly from conn.io_buf[..read_n] without heap allocation
+    Reply::ok_io_buf(params, read_n)
 }
 
 // ---------------------------------------------------------------------------

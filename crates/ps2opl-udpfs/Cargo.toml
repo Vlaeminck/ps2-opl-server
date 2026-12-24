@@ -1,0 +1,15 @@
+[package]
+name = "ps2opl-udpfs"
+version.workspace = true
+edition.workspace = true
+description = "High-speed native UDPFS / UDPRDMA server in Rust for PlayStation 2 (OPL / Neutrino)"
+
+[dependencies]
+ps2opl-smb = { path = "../ps2opl-smb" }
+crossbeam-channel = "0.5"
+chrono = "0.4"
+dunce = "1.0"
+
+[[bin]]
+name = "ps2opl-udpfs-cli"
+path = "src/bin/cli.rs"
