@@ -212,8 +212,8 @@ fn test_udpfs_full_lifecycle_discovery_read_nack_write_handoff_and_sandbox() {
 
     let mut cli = UdpfsTestClient::new(port);
 
-    // 1. Auto-discovery
-    assert_eq!(cli.discover(), port);
+    // 1. Auto-discovery (reserved field == 0 per udprdma_packet.h)
+    assert_eq!(cli.discover(), 0);
 
     // 2. Sandbox rejects path traversal
     assert_eq!(cli.open("/../outside.txt", false, PS2_O_RDONLY), ERR_EACCES);
@@ -247,9 +247,9 @@ fn test_udpfs_full_lifecycle_discovery_read_nack_write_handoff_and_sandbox() {
     assert_eq!(got_len, 32 * 1024);
     assert_eq!(&raw[..got_len], &iso_bytes[8192..8192 + 32 * 1024]);
 
-    // 5. Simulate IOP reset handoff (new client with seq=0 reading pre-opened `iso_h`!)
+    // 5. Simulate IOP reset handoff (new client re-discovers and reads pre-opened `iso_h` with seq=0!)
     let mut cli_ingame = UdpfsTestClient::new(port);
-    assert_eq!(cli_ingame.discover(), port);
+    assert_eq!(cli_ingame.discover(), 0);
     cli_ingame.send_req(&breq);
     let (hdr2, raw2) = cli_ingame.recv_reply(None);
     assert_eq!(i32::from_le_bytes(hdr2[4..8].try_into().unwrap()) as usize, 32 * 1024);

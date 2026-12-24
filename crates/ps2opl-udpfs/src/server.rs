@@ -228,6 +228,15 @@ impl UdpfsEngine {
         self.touch_client(peer, None);
         self.metrics.requests_processed.fetch_add(1, Ordering::Relaxed);
 
+        // Reset UDPRDMA sequence state on (re-)discovery while preserving open
+        // file handles so udpfs_fhi can continue reading the ISO/VMC handles
+        // opened by udpfs_ioman prior to IOP reset.
+        self.tx_seq_nr = 0;
+        self.tx_seq_nr_acked = 0x0FFF;
+        self.rx_seq_nr_expected = 0;
+        self.tx_buffer.clear();
+        self.write_state.active = false;
+
         let local_port = self.sock.local_addr().map(|a| a.port()).unwrap_or(UDPFS_PORT);
         let mut reply = [0u8; 6];
         reply[0..2].copy_from_slice(
@@ -240,7 +249,7 @@ impl UdpfsEngine {
         reply[2..6].copy_from_slice(
             &DiscHeader {
                 service_id: UDPRDMA_SVC_UDPFS,
-                port: local_port,
+                port: 0, // Reserved field (must be 0 per udprdma_packet.h)
             }
             .pack(),
         );
@@ -305,7 +314,7 @@ impl UdpfsEngine {
                 // Client rebooted / re-established session (e.g. IOP reset handoff)
                 // Preserve open handles so udpfs_fhi can read pre-opened ISO handle!
                 self.tx_seq_nr = 0;
-                self.tx_seq_nr_acked = 0;
+                self.tx_seq_nr_acked = 0x0FFF;
                 self.rx_seq_nr_expected = 0;
                 self.tx_buffer.clear();
                 self.write_state.active = false;
@@ -1270,7 +1279,7 @@ impl UdpfsServerHandle {
             metrics: Arc::clone(&metrics),
             event_tx,
             tx_seq_nr: 0,
-            tx_seq_nr_acked: 0,
+            tx_seq_nr_acked: 0x0FFF,
             rx_seq_nr_expected: 0,
             tx_buffer: Vec::new(),
             handles: HashMap::new(),
