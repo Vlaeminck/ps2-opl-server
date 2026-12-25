@@ -11,7 +11,7 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PS2 OPL Server — Servidor SMBv1 para PlayStation 2")
+            .with_title("PS2 OPL Server v2.0 — UDPFS & SMBv1 para PlayStation 2 · by Vlaeminck")
             .with_inner_size([1180.0, 790.0])
             .with_min_inner_size([960.0, 660.0])
             .with_icon(icon),

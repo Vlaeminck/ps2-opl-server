@@ -86,8 +86,8 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
 
     // 3. Write Mode Toggle + Quick Controls Strip
     theme::card_frame().show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Permitir escritura (CFG / VMC):").strong());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Escritura (CFG / VMC):").strong());
 
             let allow = app.settings.allow_write;
             let toggle_btn = egui::Button::new(
@@ -107,30 +107,30 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
 
             if !allow {
                 ui.label(
-                    RichText::new("[!] En solo lectura OPL no podrá guardar configuraciones ni usar VMC.")
-                        .size(12.5)
+                    RichText::new("[!] Solo lectura: sin CFG ni VMC.")
+                        .size(12.0)
                         .color(theme::COLOR_YELLOW),
                 );
             } else {
                 ui.label(
-                    RichText::new("OPL puede guardar configuraciones de juegos y Virtual Memory Cards.")
-                        .size(12.5)
+                    RichText::new("OPL puede guardar CFG y VMC.")
+                        .size(12.0)
                         .color(theme::TEXT_MUTED),
                 );
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Abrir logs").clicked() {
+                if ui.button("Logs").clicked() {
                     open_in_explorer(&app.log_mgr.log_file_path);
                 }
-                if ui.button("Ejecutar diagnóstico").clicked() {
+                if ui.button("Diagnóstico").clicked() {
                     app.active_tab = ActiveTab::Diagnostics;
                     app.trigger_diagnostics();
                 }
-                if ui.button("Abrir carpeta VMC").clicked() {
+                if ui.button("Carpeta VMC").clicked() {
                     open_in_explorer(&app.settings.games_root.join("VMC"));
                 }
-                if ui.button("Abrir carpeta de juegos").clicked() {
+                if ui.button("Carpeta juegos").clicked() {
                     open_in_explorer(&app.settings.games_root);
                 }
             });
@@ -145,7 +145,8 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
 
 fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
     theme::card_frame().show(ui, |ui| {
-        ui.set_min_height(225.0);
+        ui.set_min_height(242.0);
+        let card_inner_w = ui.available_width();
         ui.horizontal(|ui| {
             ui.label(RichText::new("CONEXIÓN Y RED").strong().color(theme::PS2_CYAN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -168,7 +169,7 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
 
         egui::ComboBox::from_id_salt("adapter_selector")
             .selected_text(selected_label)
-            .width(ui.available_width() - 4.0)
+            .width((card_inner_w - 4.0).max(160.0))
             .show_ui(ui, |ui| {
                 let is_auto = app.settings.preferred_adapter_id.is_none();
                 if ui
@@ -196,44 +197,48 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
 
         ui.add_space(4.0);
 
-        let (conn_type, ip_str, speed_str) = match app.selected_adapter() {
+        let (conn_type, ip_str) = match app.selected_adapter() {
             Some(a) if a.is_up => (
-                format!("{} (Conectado)", a.kind.label()),
+                format!("{} (Conectado · {})", a.kind.label(), a.speed_label()),
                 a.ipv4.to_string(),
-                a.speed_label(),
             ),
             Some(a) => (
                 format!("{} (Sin enlace / PS2 apagada)", a.kind.label()),
                 a.ipv4.to_string(),
-                "Esperando enlace".to_string(),
             ),
-            None => (
-                "Desconectado".to_string(),
-                "-".to_string(),
-                "-".to_string(),
-            ),
+            None => ("Desconectado".to_string(), "-".to_string()),
         };
+
+        let motor_summary = match app.settings.server_mode {
+            ps2opl_sys::settings::ServerMode::Dual => format!(
+                "Dual (UDP {} + TCP {})",
+                app.settings.udpfs_port, app.settings.smb_port
+            ),
+            ps2opl_sys::settings::ServerMode::UdpfsOnly => {
+                format!("Solo UDPFS (UDP {})", app.settings.udpfs_port)
+            }
+            ps2opl_sys::settings::ServerMode::SmbOnly => {
+                format!("Solo SMBv1 (TCP {})", app.settings.smb_port)
+            }
+        };
+
+        let val_col_w = (card_inner_w - 102.0).max(120.0);
 
         egui::Grid::new("conn_grid")
             .num_columns(2)
             .spacing([10.0, 4.0])
+            .max_col_width(val_col_w)
             .show(ui, |ui| {
                 ui.label(RichText::new("Conexión:").color(theme::TEXT_MUTED));
-                ui.label(RichText::new(conn_type).strong());
+                ui.add(egui::Label::new(RichText::new(conn_type).strong()).truncate());
                 ui.end_row();
 
                 ui.label(RichText::new("IP de la PC:").color(theme::TEXT_MUTED));
                 ui.label(RichText::new(ip_str).monospace().strong().color(theme::PS2_CYAN));
                 ui.end_row();
 
-                ui.label(RichText::new("Puertos / Motor:").color(theme::TEXT_MUTED));
-                ui.label(format!(
-                    "{} · TCP {} / UDP {} · {}",
-                    app.settings.server_mode.short_label(),
-                    app.settings.smb_port,
-                    app.settings.udpfs_port,
-                    speed_str
-                ));
+                ui.label(RichText::new("Motor / Puertos:").color(theme::TEXT_MUTED));
+                ui.add(egui::Label::new(motor_summary).truncate());
                 ui.end_row();
 
                 ui.label(RichText::new("Firewall:").color(theme::TEXT_MUTED));
@@ -255,10 +260,13 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
                 ui.label(RichText::new("Estado PS2:").color(theme::TEXT_MUTED));
                 match &app.server_state {
                     ServerState::Ps2Connected(ip) => {
-                        ui.label(
-                            RichText::new(format!("Conectada ({})", ip))
-                                .strong()
-                                .color(theme::COLOR_GREEN),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("Conectada ({})", ip))
+                                    .strong()
+                                    .color(theme::COLOR_GREEN),
+                            )
+                            .truncate(),
                         );
                     }
                     ServerState::Listening => {
@@ -271,38 +279,52 @@ fn show_connection_card(ui: &mut Ui, app: &mut Ps2OplApp) {
                 ui.end_row();
             });
 
-        // Live transfer metrics + Peak MB/s when running
+        // Live transfer metrics + Peak MB/s when running (clean 2-line layout, never overflows)
         if let Some(ref m) = app.last_metrics {
             ui.add_space(6.0);
             ui.separator();
             let secs = m.uptime.as_secs();
             let uptime_str = format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60);
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{:.2} MB/s (Pico: {:.2} MB/s) | Leído: {} | Escrito: {} | Req: {} | {}",
+                        "{:.2} MB/s  ·  Pico: {:.2} MB/s",
                         app.transfer_speed_bps / 1_048_576.0,
                         app.peak_speed_bps / 1_048_576.0,
+                    ))
+                    .size(11.5)
+                    .monospace()
+                    .strong()
+                    .color(theme::PS2_CYAN),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if app.peak_speed_bps > 0.0 && ui.small_button("Reset pico").clicked() {
+                        app.peak_speed_bps = 0.0;
+                    }
+                });
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "Leído: {} · Escrito: {} · Req: {} · {}",
                         format_bytes(m.bytes_read),
                         format_bytes(m.bytes_written),
                         m.requests_processed,
                         uptime_str
                     ))
-                    .size(11.5)
+                    .size(11.0)
                     .monospace()
                     .color(theme::TEXT_MUTED),
-                );
-                if app.peak_speed_bps > 0.0 && ui.small_button("Reset pico").clicked() {
-                    app.peak_speed_bps = 0.0;
-                }
-            });
+                )
+                .truncate(),
+            );
         }
     });
 }
 
 fn show_library_card(ui: &mut Ui, app: &mut Ps2OplApp) {
     theme::card_frame().show(ui, |ui| {
-        ui.set_min_height(225.0);
+        ui.set_min_height(242.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("BIBLIOTECA DE JUEGOS").strong().color(theme::PS2_CYAN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -313,11 +335,14 @@ fn show_library_card(ui: &mut Ui, app: &mut Ps2OplApp) {
         });
         ui.separator();
 
-        ui.label(
-            RichText::new(app.settings.games_root.display().to_string())
-                .monospace()
-                .size(12.5)
-                .color(theme::TEXT_PRIMARY),
+        ui.add(
+            egui::Label::new(
+                RichText::new(app.settings.games_root.display().to_string())
+                    .monospace()
+                    .size(12.5)
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .truncate(),
         );
 
         ui.add_space(4.0);
@@ -376,7 +401,7 @@ fn show_library_card(ui: &mut Ui, app: &mut Ps2OplApp) {
 fn show_opl_card(ui: &mut Ui, app: &mut Ps2OplApp) {
     let opl = app.opl_view();
     theme::card_frame().show(ui, |ui| {
-        ui.set_min_height(225.0);
+        ui.set_min_height(242.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("CONFIGURACIÓN OPL").strong().color(theme::PS2_CYAN));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -388,14 +413,17 @@ fn show_opl_card(ui: &mut Ui, app: &mut Ps2OplApp) {
         ui.separator();
 
         if app.settings.server_mode.uses_udpfs() {
-            ui.label(
-                RichText::new(format!(
-                    "UDPFS Ultra-Rápido: Auto-descubrimiento en UDP {} (sin IP)",
-                    app.settings.udpfs_port
-                ))
-                .size(12.0)
-                .strong()
-                .color(theme::COLOR_GREEN),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "UDPFS Ultra-Rápido: Auto-descubrimiento en UDP {} (sin IP)",
+                        app.settings.udpfs_port
+                    ))
+                    .size(12.0)
+                    .strong()
+                    .color(theme::COLOR_GREEN),
+                )
+                .wrap(),
             );
             ui.add_space(3.0);
         }

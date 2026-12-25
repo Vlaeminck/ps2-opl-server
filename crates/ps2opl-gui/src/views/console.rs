@@ -7,14 +7,14 @@ use crate::theme;
 pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
     theme::card_frame().show(ui, |ui| {
         // Console Header & Controls
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.label(
                 RichText::new("CONSOLA EN TIEMPO REAL")
                     .strong()
                     .color(theme::PS2_CYAN),
             );
             ui.label(
-                RichText::new(format!("({} líneas)", app.log_entries.len()))
+                RichText::new(format!("({})", app.log_entries.len()))
                     .size(12.0)
                     .color(theme::TEXT_MUTED),
             );
@@ -28,7 +28,7 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
                 .unwrap_or("TODAS");
             egui::ComboBox::from_id_salt("log_cat_filter")
                 .selected_text(format!("Filtro: {}", cat_label))
-                .width(120.0)
+                .width(112.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.filter_category, None, "TODAS");
                     for &cat in LogCategory::ALL {
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
             ui.add(
                 egui::TextEdit::singleline(&mut app.search_query)
                     .hint_text("Buscar en logs...")
-                    .desired_width(170.0),
+                    .desired_width(145.0),
             );
 
             ui.checkbox(&mut app.auto_scroll, "Auto-scroll");
