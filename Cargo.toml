@@ -5,6 +5,7 @@ members = [
     "crates/ps2opl-udpfs",
     "crates/ps2opl-sys",
     "crates/ps2opl-gui",
+    "crates/ps2opl-cli",
 ]
 
 [workspace.package]

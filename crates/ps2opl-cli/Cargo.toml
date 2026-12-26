@@ -1,0 +1,15 @@
+[package]
+name = "ps2opl-cli"
+version.workspace = true
+edition.workspace = true
+description = "PS2 OPL Server CLI — Unified Plug & Play UDPFS + SMBv1 server with interactive wizard for Linux and Windows"
+
+[[bin]]
+name = "ps2opl-cli"
+path = "src/main.rs"
+
+[dependencies]
+ps2opl-smb = { path = "../ps2opl-smb" }
+ps2opl-udpfs = { path = "../ps2opl-udpfs" }
+crossbeam-channel = "0.5"
+chrono = "0.4"

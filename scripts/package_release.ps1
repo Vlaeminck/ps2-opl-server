@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"
@@ -6,6 +6,7 @@ $portableDir = Join-Path $dist "PS2OPLServer-Portable"
 $exeSrc = Join-Path $root "target\release\PS2OPLServer.exe"
 $smbCli = Join-Path $root "target\release\ps2opl-smb-cli.exe"
 $udpfsCli = Join-Path $root "target\release\ps2opl-udpfs-cli.exe"
+$unifiedCli = Join-Path $root "target\release\ps2opl-cli.exe"
 $oplElf = Join-Path $dist "OPNPS2LD-PS2OPLServer.ELF"
 
 if (-not (Test-Path $exeSrc)) {
@@ -26,6 +27,10 @@ if (-not (Get-Process PS2OPLServer -ErrorAction SilentlyContinue)) {
 }
 if (Test-Path $smbCli) { Copy-Item $smbCli (Join-Path $dist "ps2opl-smb-cli.exe") }
 if (Test-Path $udpfsCli) { Copy-Item $udpfsCli (Join-Path $dist "ps2opl-udpfs-cli.exe") }
+if (Test-Path $unifiedCli) {
+    Copy-Item $unifiedCli (Join-Path $dist "ps2opl-cli.exe")
+    Copy-Item $unifiedCli (Join-Path $portableDir "ps2opl-cli.exe")
+}
 if (Test-Path $oplElf) { Copy-Item $oplElf (Join-Path $portableDir "OPNPS2LD-PS2OPLServer.ELF") }
 
 Copy-Item (Join-Path $root "README.md") (Join-Path $portableDir "README.md")

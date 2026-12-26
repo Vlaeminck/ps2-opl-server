@@ -124,9 +124,36 @@ En la guía [Manual de configuración de OPL y Free McBoot](docs/CONFIGURACION_O
 
 ---
 
-## Modo CLI (sin interfaz gráfica) y compilación desde código fuente
+## Modo CLI con Asistente Plug & Play (Linux, Raspberry Pi y Windows)
 
-Requisitos para compilar: Rust estable (`x86_64-pc-windows-msvc`) y Visual Studio Build Tools en Windows 10/11.
+Además de la aplicación con interfaz gráfica de Windows, el proyecto incluye **`ps2opl-cli`** — un ejecutable liviano (~500 KB) que corre **UDPFS + SMBv1 en paralelo** y cuenta con un **asistente interactivo** que detecta automáticamente tus pendrives USB, discos externos y carpetas `PS2SMB` con juegos:
+
+```bash
+# Linux (PC x86_64 o Raspberry Pi ARM64)
+chmod +x ps2opl-cli-linux-x86_64
+./ps2opl-cli-linux-x86_64
+```
+
+Al ejecutarlo sin parámetros:
+1. Escanea automáticamente tus discos/pendrives USB montados (`/media`, `/run/media`, `/mnt`) y `~/PS2SMB` (o `C:\`–`Z:\` en Windows) mostrando cuántos juegos `.iso`/`.zso` encontró en cada uno.
+2. Te permite elegir con un número o arrastrar cualquier carpeta directo a la terminal.
+3. Crea `DVD`, `CD`, `VMC`, `CFG`, `ART` si faltan, muestra tu IP LAN y te avisa si `ufw` está bloqueando `UDP 62966` / `TCP 1024`.
+
+Para servidores sin pantalla o arranque automático (`systemd`), pasá `--root` para saltear el asistente:
+
+```bash
+# Modo automático (sin preguntas, ideal para Raspberry Pi / systemd)
+./ps2opl-cli-linux-x86_64 --root "/media/usuario/PS2USB" --mode dual
+
+# En Windows (headless)
+.\dist\ps2opl-cli.exe --root C:\PS2SMB
+```
+
+---
+
+## Compilación desde código fuente
+
+Requisitos para compilar en Windows: Rust estable (`x86_64-pc-windows-msvc`) y Visual Studio Build Tools en Windows 10/11.
 
 ```powershell
 # Verificar calidad sin advertencias
@@ -136,16 +163,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # Compilar ejecutables finales (GUI + CLIs)
-cargo build --release -p ps2opl-gui -p ps2opl-smb -p ps2opl-udpfs
+cargo build --release -p ps2opl-gui -p ps2opl-cli -p ps2opl-smb -p ps2opl-udpfs
 
 # Empaquetar versión portable en dist\
 powershell -ExecutionPolicy Bypass -File scripts\package_release.ps1
-
-# Ejecutar servidor UDPFS headless (ultra-rápido, sin GUI)
-.\dist\ps2opl-udpfs-cli.exe --port 62966 --root C:\PS2SMB
-
-# Ejecutar servidor SMBv1 headless (clásico, sin GUI)
-.\dist\ps2opl-smb-cli.exe --port 1024 --share games --root C:\PS2SMB
 ```
 
 ---
