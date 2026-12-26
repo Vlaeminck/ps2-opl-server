@@ -1,0 +1,104 @@
+name: Build Linux CLI (x86_64 & ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Opcional: tag de Release existente donde subir los binarios (ej. v2.0.0)"
+        required: false
+        default: ""
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "crates/ps2opl-cli/**"
+      - "crates/ps2opl-udpfs/**"
+      - "crates/ps2opl-smb/**"
+      - ".github/workflows/linux-cli.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    name: Clippy & Tests (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy on cross-platform crates
+        run: cargo clippy -p ps2opl-smb -p ps2opl-udpfs -p ps2opl-cli --all-targets -- -D warnings
+
+      - name: Run Tests on Linux
+        run: cargo test -p ps2opl-smb -p ps2opl-udpfs -p ps2opl-cli
+
+  build-linux:
+    name: Build Static Binary (${{ matrix.artifact_name }})
+    needs: test-linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            artifact_name: ps2opl-cli-linux-x86_64
+            apt_pkgs: musl-tools
+            linker: ""
+          - target: aarch64-unknown-linux-musl
+            artifact_name: ps2opl-cli-linux-aarch64
+            apt_pkgs: musl-tools gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compilation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt_pkgs }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build static release binary
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p ps2opl-cli
+          mkdir -p dist-linux
+          cp "target/${{ matrix.target }}/release/ps2opl-cli" "dist-linux/${{ matrix.artifact_name }}"
+          chmod +x "dist-linux/${{ matrix.artifact_name }}"
+          tar -czf "dist-linux/${{ matrix.artifact_name }}.tar.gz" -C dist-linux "${{ matrix.artifact_name }}"
+          ls -lh dist-linux/
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            dist-linux/${{ matrix.artifact_name }}
+            dist-linux/${{ matrix.artifact_name }}.tar.gz
+
+      - name: Attach binary to GitHub Release (if release or tag specified)
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          gh release upload "$TAG" \
+            "dist-linux/${{ matrix.artifact_name }}" \
+            "dist-linux/${{ matrix.artifact_name }}.tar.gz" \
+            --clobber
