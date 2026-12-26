@@ -1,9 +1,10 @@
 # PS2 OPL Server
 
-> **Servidor nativo Dual (`UDPFS` Ultra-Rápido + `SMBv1`) en Rust con interfaz gráfica Plug & Play para Windows (64 bits)**  
-> Conectá tu PlayStation 2 por cable Ethernet (al router o directo a la PC), ejecutá un solo programa y jugá desde **Open PS2 Loader (OPL)** sin activar SMBv1 en Windows, sin compartir carpetas en Windows y sin instalar Python ni dependencias externas.
+> **Servidor nativo Dual (`UDPFS` Ultra-Rápido + `SMBv1`) en Rust con interfaz gráfica Plug & Play para Windows y CLI interactivo para Linux / Raspberry Pi**  
+> Conectá tu PlayStation 2 por cable Ethernet (al router o directo a la PC), ejecutá un solo programa y jugá desde **Open PS2 Loader (OPL)** sin activar SMBv1 en Windows, sin compartir carpetas ni instalar Samba, Python ni dependencias externas.
 
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0070D1?logo=windows)](https://github.com/Vlaeminck/ps2-opl-server/releases)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0070D1?logo=windows)](https://github.com/Vlaeminck/ps2-opl-server/releases)
+[![Linux](https://img.shields.io/badge/Linux-x86__64%20%26%20ARM64-FCC624?logo=linux&logoColor=black)](https://github.com/Vlaeminck/ps2-opl-server/releases)
 [![Built with Rust](https://img.shields.io/badge/Rust-Stable-orange?logo=rust)](https://www.rust-lang.org/)
 [![Protocols](https://img.shields.io/badge/Protocols-UDPFS%20%2B%20SMBv1-00C2FF)](#)
 [![Real Hardware Verified](https://img.shields.io/badge/PS2%20Slim%20Verified-4.64%20MB%2Fs%20Peak-22C55E)](#rendimiento-medido-en-hardware-real)
@@ -28,10 +29,14 @@ Probado en una **PlayStation 2 Slim (SCPH-90001)** conectada por cable Ethernet 
 
 Descargá los archivos desde [GitHub Releases](https://github.com/Vlaeminck/ps2-opl-server/releases/latest):
 
-- **`PS2OPLServer.exe`** — Aplicación principal de Windows (interfaz gráfica + servidor Dual `UDPFS + SMBv1`).
-- **`OPNPS2LD-PS2OPLServer.ELF`** — Compilación Plug & Play de OPL exclusiva para **UDPFS** (1.52 MB, lista para copiar a tu Memory Card o pendrive).
-- **`PS2OPLServer-Portable.zip`** — Paquete completo portable (GUI + `.ELF` + CLIs + manuales).
-- **`ps2opl-udpfs-cli.exe`** / **`ps2opl-smb-cli.exe`** — Servidores livianos de consola (*headless*) sin interfaz gráfica para PCs de bajos recursos o servidores dedicados.
+| Archivo | Plataforma | Descripción |
+| :--- | :--- | :--- |
+| **`PS2OPLServer.exe`** | Windows 10/11 x64 | Aplicación principal con interfaz gráfica + servidor Dual (`UDPFS + SMBv1`). |
+| **`OPNPS2LD-PS2OPLServer.ELF`** | PlayStation 2 | OPL Plug & Play exclusivo para **UDPFS** (1.52 MB, para Memory Card o pendrive USB). |
+| **`PS2OPLServer-Portable.zip`** | Windows 10/11 x64 | Paquete portable completo (GUI + `.ELF` + `ps2opl-cli.exe` + guías). |
+| **`ps2opl-cli-linux-x86_64`** (o `.tar.gz`) | Linux PC 64-bit | Binario estático (`musl`) Dual (`UDPFS + SMBv1`) con asistente USB interactivo. |
+| **`ps2opl-cli-linux-aarch64`** (o `.tar.gz`) | Raspberry Pi 3/4/5 · ARM64 | Binario estático (`musl`) Dual (`UDPFS + SMBv1`) para mini-servidores ARM64. |
+| **`ps2opl-cli.exe`** | Windows 10/11 x64 | Versión CLI unificada con asistente interactivo (sin interfaz gráfica). |
 
 ### Opción A — Modo Ultra-Rápido UDPFS (Recomendado, 100% Plug & Play)
 
