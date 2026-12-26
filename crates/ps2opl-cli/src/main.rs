@@ -1,6 +1,8 @@
 mod discovery;
+mod ui;
 mod wizard;
 
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -15,36 +17,36 @@ use discovery::{
     check_linux_firewall_hint, detect_local_ipv4s, ensure_opl_folders, inspect_candidate,
     sanitize_user_path, StorageOrigin,
 };
+use ui::Theme;
 use wizard::{run_wizard, CliMode};
 
-fn print_help() {
+fn print_help(theme: &Theme) {
+    theme.print_banner();
     println!(
         "\
-PS2 OPL Server CLI v2.0 (by Vlaeminck)
-Servidor Dual nativo en Rust (UDPFS Ultra-Rápido + SMBv1) para PlayStation 2 / OPL
+  USO:
+    ps2opl-cli                      Inicia el asistente interactivo Plug & Play
+    ps2opl-cli --root <CARPETA>     Inicia directo sin preguntas (ideal para scripts / systemd)
 
-USO:
-  ps2opl-cli                      Inicia el asistente interactivo Plug & Play
-  ps2opl-cli --root <CARPETA>     Inicia directo sin preguntas (ideal para scripts / systemd)
+  OPCIONES:
+    --root <RUTA>          Carpeta de juegos (ej. /media/usuario/PS2USB o C:\\PS2SMB)
+    --mode <MODO>          dual (defecto) | udpfs | smb
+    --udpfs-port <PUERTO>  Puerto UDP para UDPFS (defecto: 62966)
+    --smb-port <PUERTO>    Puerto TCP para SMBv1 (defecto: 1024)
+    --share <NOMBRE>       Nombre del recurso SMBv1 (defecto: games)
+    --bind <IP>            IP local de escucha (defecto: 0.0.0.0)
+    --ps2-ip <IP>          Restringir conexiones únicamente a la IP de tu PS2
+    --read-only            Desactivar escritura (impide guardar CFG y VMC)
+    --wizard               Forzar asistente interactivo
+    --no-color             Desactivar colores ANSI (ideal para logs en systemd)
+    -h, --help             Mostrar esta ayuda
+    -v, --version          Mostrar versión
 
-OPCIONES:
-  --root <RUTA>          Carpeta de juegos (ej. /media/usuario/PS2USB o C:\\PS2SMB)
-  --mode <MODO>          dual (defecto) | udpfs | smb
-  --udpfs-port <PUERTO>  Puerto UDP para UDPFS (defecto: 62966)
-  --smb-port <PUERTO>    Puerto TCP para SMBv1 (defecto: 1024)
-  --share <NOMBRE>       Nombre del recurso SMBv1 (defecto: games)
-  --bind <IP>            IP local de escucha (defecto: 0.0.0.0)
-  --ps2-ip <IP>          Restringir conexiones únicamente a la IP de tu PS2
-  --read-only            Desactivar escritura (impide guardar CFG y VMC)
-  --wizard               Forzar asistente interactivo
-  -h, --help             Mostrar esta ayuda
-  -v, --version          Mostrar versión
-
-EJEMPLOS:
-  ps2opl-cli
-  ps2opl-cli --root /media/tom/PS2USB
-  ps2opl-cli --root ~/PS2SMB --mode udpfs
-  ps2opl-cli --root /mnt/hdd/PS2SMB --mode dual --ps2-ip 192.168.0.10"
+  EJEMPLOS:
+    ps2opl-cli
+    ps2opl-cli --root /media/tom/PS2USB
+    ps2opl-cli --root ~/PS2SMB --mode udpfs
+    ps2opl-cli --root /mnt/hdd/PS2SMB --mode dual --ps2-ip 192.168.0.10"
     );
 }
 
@@ -60,21 +62,17 @@ fn main() {
     let mut allow_write = true;
     let mut allowed_client_ip: Option<Ipv4Addr> = None;
     let mut force_wizard = false;
+    let mut no_color = false;
+    let mut want_help = false;
+    let mut want_version = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-h" | "--help" => {
-                print_help();
-                return;
-            }
-            "-v" | "--version" => {
-                println!("ps2opl-cli v2.0.0 (UDPFS + SMBv1)");
-                return;
-            }
-            "--wizard" => {
-                force_wizard = true;
-            }
+            "-h" | "--help" => want_help = true,
+            "-v" | "--version" => want_version = true,
+            "--no-color" => no_color = true,
+            "--wizard" => force_wizard = true,
             "--root" if i + 1 < args.len() => {
                 root = Some(sanitize_user_path(&args[i + 1]));
                 i += 1;
@@ -123,21 +121,35 @@ fn main() {
                 }));
                 i += 1;
             }
-            "--read-only" => {
-                allow_write = false;
-            }
+            "--read-only" => allow_write = false,
             other => {
-                eprintln!("Opción desconocida: '{}'. Usá --help para ver las opciones.", other);
+                eprintln!(
+                    "Opción desconocida: '{}'. Usá --help para ver las opciones.",
+                    other
+                );
                 std::process::exit(1);
             }
         }
         i += 1;
     }
 
+    let theme = Theme::detect(no_color);
+
+    if want_version {
+        println!("ps2opl-cli v2.0.0 (UDPFS + SMBv1) · by Vlaeminck");
+        return;
+    }
+    if want_help {
+        print_help(&theme);
+        return;
+    }
+
+    theme.print_banner();
+
     // Launch interactive Plug & Play wizard when no --root was provided
     let root_path = match root {
         Some(p) if !force_wizard => p,
-        _ => match run_wizard() {
+        _ => match run_wizard(&theme) {
             Ok(choice) => {
                 mode = choice.mode;
                 allow_write = choice.allow_write;
@@ -154,17 +166,22 @@ fn main() {
     match ensure_opl_folders(&root_path) {
         Ok(created) if !created.is_empty() => {
             println!(
-                "[FILES] Carpetas OPL creadas en {}: {}",
+                "  {gr}✓{r} Carpetas OPL creadas en {w}{}{r}: {}",
                 root_path.display(),
-                created.join(", ")
+                created.join(", "),
+                gr = theme.green(),
+                w = theme.white(),
+                r = theme.reset()
             );
         }
         Ok(_) => {}
         Err(e) => {
             eprintln!(
-                "[ERROR] No se pudo acceder o crear la carpeta {}: {}",
+                "  {rd}✗ No se pudo acceder o crear la carpeta {}: {}{r}",
                 root_path.display(),
-                e
+                e,
+                rd = theme.red(),
+                r = theme.reset()
             );
             std::process::exit(1);
         }
@@ -191,8 +208,12 @@ fn main() {
             Ok(h) => Some(h),
             Err(e) => {
                 eprintln!(
-                    "[ERROR] No se pudo iniciar UDPFS en {}:{}: {}",
-                    bind_ip, udpfs_port, e
+                    "  {rd}✗ No se pudo iniciar UDPFS en {}:{}: {}{r}",
+                    bind_ip,
+                    udpfs_port,
+                    e,
+                    rd = theme.red(),
+                    r = theme.reset()
                 );
                 std::process::exit(1);
             }
@@ -219,8 +240,12 @@ fn main() {
             Ok(h) => Some(h),
             Err(e) => {
                 eprintln!(
-                    "[ERROR] No se pudo iniciar SMBv1 en {}:{}: {}",
-                    bind_ip, smb_port, e
+                    "  {rd}✗ No se pudo iniciar SMBv1 en {}:{}: {}{r}",
+                    bind_ip,
+                    smb_port,
+                    e,
+                    rd = theme.red(),
+                    r = theme.reset()
                 );
                 std::process::exit(1);
             }
@@ -229,38 +254,65 @@ fn main() {
         None
     };
 
-    // Startup Summary Banner
-    println!("------------------------------------------------------------");
-    println!("  PS2 OPL Server CLI v2.0 — ACTIVO");
-    println!("------------------------------------------------------------");
-    println!("  Carpeta:    {}", root_path.display());
-    println!(
-        "  Biblioteca: {} juegos ({} DVD, {} CD, {} VMC)",
-        lib.total_games(),
-        lib.dvd_count,
-        lib.cd_count,
-        lib.vmc_count
+    let r = theme.reset();
+    let b = theme.bold();
+
+    // Styled Active Server Card
+    theme.print_section_top("SERVIDOR ACTIVO · LISTO PARA PLAYSTATION 2");
+    theme.print_kv(
+        "Estado:",
+        &format!(
+            "{gr}{b}● ESCUCHANDO{r} {m}(Ctrl+C para detener){r}",
+            gr = theme.green(),
+            m = theme.muted()
+        ),
     );
-    println!("  Motor:      {}", mode.label());
-    println!(
-        "  Escritura:  {}",
-        if allow_write {
-            "ACTIVADA (CFG / VMC)"
+    theme.print_kv(
+        "Carpeta:",
+        &format!("{w}{}{r}", root_path.display(), w = theme.white()),
+    );
+    theme.print_kv(
+        "Biblioteca:",
+        &format!(
+            "{w}{b}{} juegos{r} {m}({} DVD · {} CD · {} VMC){r}",
+            lib.total_games(),
+            lib.dvd_count,
+            lib.cd_count,
+            lib.vmc_count,
+            w = theme.white(),
+            m = theme.muted()
+        ),
+    );
+    theme.print_kv(
+        "Motor:",
+        &format!("{cy}{}{r}", mode.label(), cy = theme.ps2_cyan()),
+    );
+    theme.print_kv(
+        "Escritura:",
+        &if allow_write {
+            format!("{gr}ACTIVADA{r} {m}(CFG / VMC){r}", gr = theme.green(), m = theme.muted())
         } else {
-            "SOLO LECTURA"
-        }
+            format!("{yl}SOLO LECTURA{r}", yl = theme.yellow())
+        },
     );
     if !local_ips.is_empty() {
         let ips_str: Vec<String> = local_ips
             .iter()
             .map(|(ifname, ip)| format!("{} ({})", ip, ifname))
             .collect();
-        println!("  IPs LAN:    {}", ips_str.join(" · "));
+        theme.print_kv(
+            "IPs LAN:",
+            &format!("{cy}{b}{}{r}", ips_str.join(" · "), cy = theme.ps2_cyan()),
+        );
     }
     if mode.uses_udpfs() {
-        println!(
-            "  OPL UDPFS:  Auto-descubrimiento en UDP {} (sin configurar IP)",
-            udpfs_port
+        theme.print_kv(
+            "OPL UDPFS:",
+            &format!(
+                "{gr}Auto-descubrimiento UDP {udpfs_port}{r} {m}(sin configurar IP){r}",
+                gr = theme.green(),
+                m = theme.muted()
+            ),
         );
     }
     if mode.uses_smb() {
@@ -268,9 +320,13 @@ fn main() {
             .first()
             .map(|(_, ip)| ip.to_string())
             .unwrap_or_else(|| "<IP de esta PC>".to_string());
-        println!(
-            "  OPL SMBv1:  IP={} | Puerto={} | Share={} | User=guest | Pass=(vacío)",
-            primary_ip, smb_port, share_name
+        theme.print_kv(
+            "OPL SMBv1:",
+            &format!(
+                "{w}{primary_ip}:{smb_port}{r} {m}· Share:{r} {w}{share_name}{r} {m}· User:{r} {w}guest{r}",
+                w = theme.white(),
+                m = theme.muted()
+            ),
         );
     }
 
@@ -278,14 +334,24 @@ fn main() {
         mode.uses_udpfs().then_some(udpfs_port),
         mode.uses_smb().then_some(smb_port),
     ) {
-        println!();
-        println!("  [!] Firewall UFW detectado activo. Si la PS2 no conecta, ejecutá:");
-        println!("      {}", ufw_cmd);
+        theme.print_kv(
+            "Firewall:",
+            &format!("{yl}UFW activo → {w}{ufw_cmd}{r}", yl = theme.yellow(), w = theme.white()),
+        );
     }
+    theme.print_section_bottom();
 
-    println!("------------------------------------------------------------");
-    println!("  Esperando conexión de tu PS2... (Ctrl+C para detener)");
     println!();
+    println!(
+        "  {cy}{b}CONSOLA EN TIEMPO REAL{r} {m}(esperando conexión de tu PS2...){r}",
+        cy = theme.ps2_cyan(),
+        m = theme.muted()
+    );
+    println!(
+        "  {bd}────────────────────────────────────────────────────────────────────{r}",
+        bd = theme.border()
+    );
+    let _ = std::io::stdout().flush();
 
     for ev in rx.iter() {
         if ev.level == EventLevel::Debug {
@@ -293,17 +359,22 @@ fn main() {
         }
         let ts = Local::now().format("%H:%M:%S");
         let color = match ev.level {
-            EventLevel::Success => "\x1b[32m",
-            EventLevel::Warn => "\x1b[33m",
-            EventLevel::Error => "\x1b[31m",
-            EventLevel::Info => "\x1b[36m",
-            EventLevel::Debug => "\x1b[90m",
+            EventLevel::Success => theme.green(),
+            EventLevel::Warn => theme.yellow(),
+            EventLevel::Error => theme.red(),
+            EventLevel::Info => theme.ps2_cyan(),
+            EventLevel::Debug => theme.muted(),
         };
-        let reset = "\x1b[0m";
         let cat = match ev.category {
             EventCategory::Smb => "SMB",
             EventCategory::Files => "FILES",
         };
-        println!("{}[{}] [{}] {}{}", color, ts, cat, ev.message, reset);
+        println!(
+            "  {m}[{ts}]{r} {color}[{cat}]{r} {w}{}{r}",
+            ev.message,
+            m = theme.muted(),
+            w = theme.white()
+        );
+        let _ = std::io::stdout().flush();
     }
 }

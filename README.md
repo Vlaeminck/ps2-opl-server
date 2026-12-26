@@ -131,7 +131,9 @@ En la guía [Manual de configuración de OPL y Free McBoot](docs/CONFIGURACION_O
 
 ## Modo CLI con Asistente Plug & Play (Linux, Raspberry Pi y Windows)
 
-Además de la aplicación con interfaz gráfica de Windows, el proyecto incluye **`ps2opl-cli`** — un ejecutable liviano (~500 KB) que corre **UDPFS + SMBv1 en paralelo** y cuenta con un **asistente interactivo** que detecta automáticamente tus pendrives USB, discos externos y carpetas `PS2SMB` con juegos:
+![PS2 OPL Server CLI v2.0 con asistente interactivo](docs/assets/ps2-opl-cli-v2.png)
+
+Además de la aplicación con interfaz gráfica de Windows, el proyecto incluye **`ps2opl-cli`** — un ejecutable liviano que corre **UDPFS + SMBv1 en paralelo** y cuenta con un **asistente interactivo** que detecta automáticamente tus pendrives USB, discos externos y carpetas `PS2SMB` con juegos:
 
 ```bash
 # Linux (PC x86_64 o Raspberry Pi ARM64)
@@ -173,6 +175,13 @@ cargo build --release -p ps2opl-gui -p ps2opl-cli -p ps2opl-smb -p ps2opl-udpfs
 # Empaquetar versión portable en dist\
 powershell -ExecutionPolicy Bypass -File scripts\package_release.ps1
 ```
+
+---
+
+## Roadmap / Ideas futuras
+
+- **TUI interactiva a pantalla completa (`ratatui`) para `ps2opl-cli`:** navegación con flechas `↑/↓` + panel en vivo en terminal con gráfico de velocidad **MB/s + Pico MB/s**, estado de conexión de la PS2 y consola de logs integrada (ideal para Linux Mint y Raspberry Pi sin entorno gráfico).
+- **Interfaz gráfica nativa para Linux** (adaptación de red, firewall `ufw`/`firewalld` y `pkexec` en `ps2opl-sys`).
 
 ---
 
