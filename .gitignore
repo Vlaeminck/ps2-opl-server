@@ -24,3 +24,6 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# Private local notes & conversation context (never pushed to git)
+/private-docs/
