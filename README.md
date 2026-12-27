@@ -136,15 +136,18 @@ En la guía [Manual de configuración de OPL y Free McBoot](docs/CONFIGURACION_O
 Además de la aplicación con interfaz gráfica de Windows, el proyecto incluye **`ps2opl-cli`** — un ejecutable liviano que corre **UDPFS + SMBv1 en paralelo** y cuenta con un **asistente interactivo** que detecta automáticamente tus pendrives USB, discos externos y carpetas `PS2SMB` con juegos:
 
 ```bash
-# Linux (PC x86_64 o Raspberry Pi ARM64)
+# Linux (PC x86_64 como Linux Mint/Ubuntu o Raspberry Pi ARM64)
 chmod +x ps2opl-cli-linux-x86_64
 ./ps2opl-cli-linux-x86_64
 ```
 
-Al ejecutarlo sin parámetros:
-1. Escanea automáticamente tus discos/pendrives USB montados (`/media`, `/run/media`, `/mnt`) y `~/PS2SMB` (o `C:\`–`Z:\` en Windows) mostrando cuántos juegos `.iso`/`.zso` encontró en cada uno.
-2. Te permite elegir con un número o arrastrar cualquier carpeta directo a la terminal.
-3. Crea `DVD`, `CD`, `VMC`, `CFG`, `ART` si faltan, muestra tu IP LAN y te avisa si `ufw` está bloqueando `UDP 62966` / `TCP 1024`.
+> **Tip rápido en Linux Mint / Ubuntu:** una vez que le diste permiso de ejecución (`chmod +x` o *clic derecho → Propiedades → Permisos → Permitir ejecutar el archivo como un programa*), podés **arrastrar `ps2opl-cli-linux-x86_64` directo adentro de una terminal abierta y apretar Enter** para ejecutarlo sin escribir ninguna ruta.
+
+Al ejecutarlo sin parámetros, el **asistente Plug & Play** hace todo automáticamente:
+1. Escanea tus pendrives USB / discos montados (`/media`, `/run/media`, `/mnt`) y `~/PS2SMB` (o `C:\`–`Z:\` en Windows) mostrando cuántos juegos `.iso`/`.zso` encontró en cada uno.
+2. Te permite elegir con un número o **arrastrar cualquier carpeta** directo a la terminal.
+3. Crea `DVD`, `CD`, `VMC`, `CFG`, `ART` si faltan y configura escritura para `CFG` y `VMC`.
+4. **En Linux (Paso 4 automático):** detecta tu placa Ethernet y ofrece crear y activar automáticamente el perfil **`PS2-OPL` (`192.168.0.2/24`, autoconexión)** para cable directo a la PS2 — y si detecta que tu Wi-Fi está en la misma subred `192.168.0.x`, te pregunta si querés **pausar el Wi-Fi temporalmente** mientras jugás (**se reactiva solo al cerrar con `Ctrl+C`**). También te avisa si `ufw` estuviera bloqueando `UDP 62966` / `TCP 1024`.
 
 Para servidores sin pantalla o arranque automático (`systemd`), pasá `--root` para saltear el asistente:
 

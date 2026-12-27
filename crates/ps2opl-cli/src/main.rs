@@ -1,15 +1,17 @@
 mod discovery;
+mod linux_net;
 mod ui;
 mod wizard;
 
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Local;
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{unbounded, RecvTimeoutError};
 use ps2opl_smb::{EventCategory, EventLevel, SmbServerConfig, SmbServerHandle};
 use ps2opl_udpfs::{UdpfsServerConfig, UdpfsServerHandle, UDPFS_PORT};
 
@@ -17,8 +19,32 @@ use discovery::{
     check_linux_firewall_hint, detect_local_ipv4s, ensure_opl_folders, inspect_candidate,
     sanitize_user_path, StorageOrigin,
 };
+use linux_net::set_linux_wifi_enabled;
 use ui::Theme;
 use wizard::{run_wizard, CliMode};
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_unix_signal(_sig: i32) {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    unsafe {
+        let _ = signal(SIGINT, handle_unix_signal);
+        let _ = signal(SIGTERM, handle_unix_signal);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
 
 fn print_help(theme: &Theme) {
     theme.print_banner();
@@ -145,14 +171,17 @@ fn main() {
     }
 
     theme.print_banner();
+    install_signal_handlers();
 
     // Launch interactive Plug & Play wizard when no --root was provided
+    let mut wifi_disabled_temporarily = false;
     let root_path = match root {
         Some(p) if !force_wizard => p,
         _ => match run_wizard(&theme) {
             Ok(choice) => {
                 mode = choice.mode;
                 allow_write = choice.allow_write;
+                wifi_disabled_temporarily = choice.wifi_disabled_temporarily;
                 choice.root
             }
             Err(e) => {
@@ -353,28 +382,59 @@ fn main() {
     );
     let _ = std::io::stdout().flush();
 
-    for ev in rx.iter() {
-        if ev.level == EventLevel::Debug {
-            continue;
+    while !STOP_REQUESTED.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(ev) => {
+                if ev.level == EventLevel::Debug {
+                    continue;
+                }
+                let ts = Local::now().format("%H:%M:%S");
+                let color = match ev.level {
+                    EventLevel::Success => theme.green(),
+                    EventLevel::Warn => theme.yellow(),
+                    EventLevel::Error => theme.red(),
+                    EventLevel::Info => theme.ps2_cyan(),
+                    EventLevel::Debug => theme.muted(),
+                };
+                let cat = match ev.category {
+                    EventCategory::Smb => "SMB",
+                    EventCategory::Files => "FILES",
+                };
+                println!(
+                    "  {m}[{ts}]{r} {color}[{cat}]{r} {w}{}{r}",
+                    ev.message,
+                    m = theme.muted(),
+                    w = theme.white()
+                );
+                let _ = std::io::stdout().flush();
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
-        let ts = Local::now().format("%H:%M:%S");
-        let color = match ev.level {
-            EventLevel::Success => theme.green(),
-            EventLevel::Warn => theme.yellow(),
-            EventLevel::Error => theme.red(),
-            EventLevel::Info => theme.ps2_cyan(),
-            EventLevel::Debug => theme.muted(),
-        };
-        let cat = match ev.category {
-            EventCategory::Smb => "SMB",
-            EventCategory::Files => "FILES",
-        };
-        println!(
-            "  {m}[{ts}]{r} {color}[{cat}]{r} {w}{}{r}",
-            ev.message,
-            m = theme.muted(),
-            w = theme.white()
-        );
-        let _ = std::io::stdout().flush();
     }
+
+    println!();
+    println!(
+        "  {yl}Deteniendo servidor...{r}",
+        yl = theme.yellow(),
+        r = theme.reset()
+    );
+    drop(_udpfs_handle);
+    drop(_smb_handle);
+
+    if wifi_disabled_temporarily {
+        match set_linux_wifi_enabled(true) {
+            Ok(()) => println!(
+                "  {gr}✓{r} Wi-Fi reactivado automáticamente.",
+                gr = theme.green(),
+                r = theme.reset()
+            ),
+            Err(e) => println!(
+                "  {yl}! No se pudo reactivar el Wi-Fi automáticamente ({e}). Reactivalo desde tu ícono de red.{r}",
+                yl = theme.yellow(),
+                r = theme.reset()
+            ),
+        }
+    }
+    let _ = std::io::stdout().flush();
 }

@@ -1,7 +1,12 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use crate::discovery::{discover_candidates, inspect_candidate, sanitize_user_path, StorageOrigin};
+use crate::discovery::{
+    detect_local_ipv4s, discover_candidates, inspect_candidate, sanitize_user_path, StorageOrigin,
+};
+use crate::linux_net::{
+    inspect_linux_network, set_linux_wifi_enabled, setup_ps2_ethernet_profile,
+};
 use crate::ui::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +38,7 @@ pub struct WizardChoice {
     pub root: PathBuf,
     pub mode: CliMode,
     pub allow_write: bool,
+    pub wifi_disabled_temporarily: bool,
 }
 
 fn read_line(prompt: &str) -> io::Result<String> {
@@ -47,10 +53,18 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
     let r = theme.reset();
     let b = theme.bold();
 
+    // Detect whether Linux NetworkManager step applies (4 steps on Linux with nmcli, 3 on Windows)
+    let initial_ips = detect_local_ipv4s();
+    let linux_net = inspect_linux_network(&initial_ips);
+    let has_linux_net_step = linux_net.has_nmcli && linux_net.ethernet_dev.is_some();
+    let total_steps = if has_linux_net_step { 4 } else { 3 };
+
     // Step 1: Auto-detect mounted USB drives & local PS2SMB folders
     let candidates = discover_candidates();
 
-    theme.print_section_top("PASO 1/3 · BIBLIOTECA DE JUEGOS Y DISCOS USB");
+    theme.print_section_top(&format!(
+        "PASO 1/{total_steps} · BIBLIOTECA DE JUEGOS Y DISCOS USB"
+    ));
     println!("  {bd}│{r}", bd = theme.border());
 
     for (idx, c) in candidates.iter().enumerate() {
@@ -105,7 +119,6 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
             match input.parse::<usize>() {
                 Ok(n) if n >= 1 && n <= manual_idx => n,
                 _ => {
-                    // Allow user to paste/drag a path directly at the option prompt
                     let maybe_path = sanitize_user_path(&input);
                     if !maybe_path.as_os_str().is_empty()
                         && (maybe_path.is_dir() || input.contains('/') || input.contains('\\'))
@@ -161,7 +174,7 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
 
     // Step 2: Protocol Mode
     println!();
-    theme.print_section_top("PASO 2/3 · PROTOCOLO DEL SERVIDOR");
+    theme.print_section_top(&format!("PASO 2/{total_steps} · PROTOCOLO DEL SERVIDOR"));
     println!(
         "  {bd}│{r}   {cy}{b}[1]{r} {w}Dual: UDPFS Ultra-Rápido + SMBv1{r}  {gr}{b}[Recomendado]{r}",
         bd = theme.border(),
@@ -203,7 +216,7 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
     println!();
     let allow_write = loop {
         let input = read_line(&format!(
-            "  {cy}❯{r} {w}Paso 3/3:{r} ¿Permitir escritura para guardar CFG y VMC? {m}[S/n]{r}: ",
+            "  {cy}❯{r} {w}Paso 3/{total_steps}:{r} ¿Permitir escritura para guardar CFG y VMC? {m}[S/n]{r}: ",
             cy = theme.ps2_cyan(),
             w = theme.white(),
             m = theme.muted()
@@ -215,10 +228,166 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
         }
     };
 
+    // Step 4 (Linux only): Automatic Ethernet direct-cable setup + optional temporary Wi-Fi pause
+    let mut wifi_disabled_temporarily = false;
+    if has_linux_net_step {
+        if let Some(ref eth_dev) = linux_net.ethernet_dev {
+            println!();
+            theme.print_section_top("PASO 4/4 · CONEXIÓN ETHERNET AUTOMÁTICA (LINUX)");
+            let status_txt = if linux_net.ethernet_has_192_168_0_2 {
+                format!("{gr}192.168.0.2/24 ACTIVA{r}", gr = theme.green())
+            } else {
+                format!(
+                    "{yl}estado: {}{r} {m}(sin IP fija 192.168.0.2){r}",
+                    linux_net.ethernet_state,
+                    yl = theme.yellow(),
+                    m = theme.muted()
+                )
+            };
+            println!(
+                "  {bd}│{r}  {m}Placa detectada:{r} {w}{eth_dev}{r} · {status_txt}",
+                bd = theme.border(),
+                m = theme.muted(),
+                w = theme.white()
+            );
+            println!("  {bd}│{r}", bd = theme.border());
+
+            let (default_net_opt, opt1_rec, opt2_rec) = if linux_net.ethernet_has_192_168_0_2 {
+                ("2", "", format!(" {gr}{b}[Ya lista]{r}", gr = theme.green()))
+            } else {
+                (
+                    "1",
+                    " [Recomendado cable directo]",
+                    String::new(),
+                )
+            };
+
+            let opt1_action = if linux_net.ps2_profile_exists {
+                "Activar perfil Ethernet 'PS2-OPL' (192.168.0.2/24)"
+            } else {
+                "Configurar cable directo automático ('PS2-OPL' → 192.168.0.2/24)"
+            };
+
+            println!(
+                "  {bd}│{r}   {cy}{b}[1]{r} {w}{opt1_action}{r}{gr}{b}{opt1_rec}{r}",
+                bd = theme.border(),
+                cy = theme.ps2_cyan(),
+                w = theme.white(),
+                gr = theme.green()
+            );
+            println!(
+                "  {bd}│{r}   {cy}{b}[2]{r} {w}No tocar la red{r} {m}(uso router o ya está lista){r}{opt2_rec}",
+                bd = theme.border(),
+                cy = theme.ps2_cyan(),
+                w = theme.white(),
+                m = theme.muted()
+            );
+            theme.print_section_bottom();
+
+            let use_direct_eth = loop {
+                let input = read_line(&format!(
+                    "  {cy}❯{r} Red Ethernet {m}[{default_net_opt}]{r}: ",
+                    cy = theme.ps2_cyan(),
+                    m = theme.muted()
+                ))?;
+                let pick = if input.is_empty() {
+                    default_net_opt
+                } else {
+                    input.as_str()
+                };
+                match pick {
+                    "1" => break true,
+                    "2" => break false,
+                    _ => println!("  {rd}✗ Elegí 1 o 2.{r}", rd = theme.red()),
+                }
+            };
+
+            if use_direct_eth {
+                match setup_ps2_ethernet_profile(eth_dev, linux_net.ps2_profile_exists) {
+                    Ok(true) => {
+                        println!(
+                            "  {gr}✓{r} Perfil {w}'PS2-OPL'{r} activo en {cy}{eth_dev}{r} ({w}192.168.0.2/24{r}).",
+                            gr = theme.green(),
+                            w = theme.white(),
+                            cy = theme.ps2_cyan()
+                        );
+                    }
+                    Ok(false) => {
+                        println!(
+                            "  {gr}✓{r} Perfil {w}'PS2-OPL' (192.168.0.2/24){r} guardado con autoconexión.",
+                            gr = theme.green(),
+                            w = theme.white()
+                        );
+                        println!(
+                            "  {m}  (En cuanto abras OPL en tu PS2 y encienda el enlace, Linux asignará 192.168.0.2 solo.){r}",
+                            m = theme.muted()
+                        );
+                    }
+                    Err(e) => {
+                        println!(
+                            "  {yl}! No se pudo aplicar el perfil automáticamente ({e}).{r}",
+                            yl = theme.yellow()
+                        );
+                    }
+                }
+            }
+
+            // If using direct Ethernet (192.168.0.2) AND Wi-Fi is on the same 192.168.0.x subnet,
+            // offer to temporarily disable Wi-Fi (auto-restored cleanly on Ctrl+C!).
+            if (use_direct_eth || linux_net.ethernet_has_192_168_0_2)
+                && linux_net.wifi_in_same_subnet.is_some()
+            {
+                if let Some((ref wifi_if, ref wifi_ip)) = linux_net.wifi_in_same_subnet {
+                    println!();
+                    println!(
+                        "  {yl}! Tu Wi-Fi ({wifi_if}: {wifi_ip}) está en la misma subred 192.168.0.x que el cable directo.{r}",
+                        yl = theme.yellow()
+                    );
+                    println!(
+                        "  {m}  En Linux esto puede impedir que OPL reciba la respuesta del servidor.{r}",
+                        m = theme.muted()
+                    );
+                    let disable_wifi = loop {
+                        let input = read_line(&format!(
+                            "  {cy}❯{r} ¿Apagar Wi-Fi temporalmente mientras jugás? {m}(se reactiva solo al cerrar con Ctrl+C) [S/n]{r}: ",
+                            cy = theme.ps2_cyan(),
+                            m = theme.muted()
+                        ))?;
+                        match input.to_lowercase().as_str() {
+                            "" | "s" | "si" | "sí" | "y" | "yes" => break true,
+                            "n" | "no" => break false,
+                            _ => println!("  {rd}✗ Respondé S (sí) o N (no).{r}", rd = theme.red()),
+                        }
+                    };
+
+                    if disable_wifi {
+                        match set_linux_wifi_enabled(false) {
+                            Ok(()) => {
+                                wifi_disabled_temporarily = true;
+                                println!(
+                                    "  {gr}✓{r} Wi-Fi pausado temporalmente {m}(se reactivará automáticamente al presionar Ctrl+C).{r}",
+                                    gr = theme.green(),
+                                    m = theme.muted()
+                                );
+                            }
+                            Err(e) => {
+                                println!(
+                                    "  {yl}! No se pudo pausar el Wi-Fi automáticamente ({e}).{r}",
+                                    yl = theme.yellow()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     println!();
     Ok(WizardChoice {
         root,
         mode,
         allow_write,
+        wifi_disabled_temporarily,
     })
 }
