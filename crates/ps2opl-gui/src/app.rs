@@ -11,12 +11,16 @@ use egui::{Color32, RichText};
 use ps2opl_smb::{MetricsSnapshot, SmbServerConfig, SmbServerHandle};
 use ps2opl_sys::diagnostics::{run_diagnostics, DiagnosticReport};
 use ps2opl_sys::firewall::{
-    check_firewall_rules, check_port_availability, configure_firewall_rules_elevated,
-    FirewallScope, FirewallStatus, PortStatus,
+    check_direct_cable_firewall_rules, check_firewall_rules, check_port_availability,
+    configure_direct_ethernet_elevated, configure_firewall_rules_elevated,
+    restore_ethernet_dhcp_elevated, FirewallScope, FirewallStatus, PortStatus,
 };
 use ps2opl_sys::fs_manager::{ensure_opl_structure, query_volume_info, scan_library, LibrarySnapshot};
 use ps2opl_sys::logging::{LogCategory, LogEntry, LogManager};
-use ps2opl_sys::network::{list_lan_adapters, select_best_adapter, NetworkAdapter};
+use ps2opl_sys::network::{
+    list_lan_adapters, list_physical_ethernet_adapters, query_adapter_network_category,
+    select_best_adapter, NetworkAdapter, PhysicalEthernetAdapter,
+};
 use ps2opl_sys::opl_assistant::OplConfigView;
 use ps2opl_sys::settings::{AppPaths, AppSettings, ServerMode};
 use ps2opl_udpfs::{UdpfsServerConfig, UdpfsServerHandle};
@@ -41,8 +45,19 @@ pub enum ServerState {
 }
 
 pub enum BgResult {
-    Adapters(Vec<NetworkAdapter>),
-    Firewall(FirewallStatus),
+    Adapters {
+        lan: Vec<NetworkAdapter>,
+        physical_ethernets: Vec<PhysicalEthernetAdapter>,
+        eth_net_category: Option<String>,
+    },
+    Firewall {
+        base: FirewallStatus,
+        direct: FirewallStatus,
+    },
+    DirectEthernetDone {
+        ok: bool,
+        message: String,
+    },
     Library(LibrarySnapshot),
     Diagnostics(DiagnosticReport),
 }
@@ -62,7 +77,12 @@ pub struct Ps2OplApp {
 
     // Network, Firewall, Library & Diagnostics
     pub adapters: Vec<NetworkAdapter>,
+    pub physical_ethernets: Vec<PhysicalEthernetAdapter>,
+    pub selected_direct_eth: Option<String>,
+    pub eth_net_category: Option<String>,
     pub firewall_status: FirewallStatus,
+    pub direct_fw_status: FirewallStatus,
+    pub direct_eth_busy: bool,
     pub library: Option<LibrarySnapshot>,
     pub diagnostics: Option<DiagnosticReport>,
     pub diagnostics_running: bool,
@@ -176,7 +196,12 @@ impl Ps2OplApp {
             allow_write_atomic,
             bound_ip: None,
             adapters: Vec::new(),
+            physical_ethernets: Vec::new(),
+            selected_direct_eth: None,
+            eth_net_category: None,
             firewall_status: FirewallStatus::Unknown("Comprobando...".to_string()),
+            direct_fw_status: FirewallStatus::Missing,
+            direct_eth_busy: false,
             library: None,
             diagnostics: None,
             diagnostics_running: false,
@@ -237,8 +262,17 @@ impl Ps2OplApp {
         let tx = self.bg_tx.clone();
         let logger = self.log_mgr.logger.clone();
         let pref = self.settings.preferred_adapter_id.clone();
+        let sel_eth = self.selected_direct_eth.clone();
         thread::spawn(move || {
             let adapters = list_lan_adapters();
+            let physical_ethernets = list_physical_ethernet_adapters();
+            let eth_net_category = sel_eth
+                .as_deref()
+                .and_then(|name| physical_ethernets.iter().find(|e| e.friendly_name == name))
+                .or_else(|| physical_ethernets.first())
+                .filter(|e| e.is_up)
+                .and_then(|e| query_adapter_network_category(&e.friendly_name));
+
             if log_result {
                 if let Some(best) = select_best_adapter(&adapters, pref.as_deref()) {
                     logger.success(
@@ -260,7 +294,11 @@ impl Ps2OplApp {
                     );
                 }
             }
-            let _ = tx.send(BgResult::Adapters(adapters));
+            let _ = tx.send(BgResult::Adapters {
+                lan: adapters,
+                physical_ethernets,
+                eth_net_category,
+            });
         });
     }
 
@@ -272,9 +310,11 @@ impl Ps2OplApp {
         let check_smb = self.settings.server_mode.uses_smb();
         let check_udpfs = self.settings.server_mode.uses_udpfs();
         thread::spawn(move || {
-            let status = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
+            let base = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
+            let direct =
+                check_direct_cable_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
             if log_result {
-                match &status {
+                match &base {
                     FirewallStatus::Configured => logger.success(
                         LogCategory::Firewall,
                         format!(
@@ -288,8 +328,193 @@ impl Ps2OplApp {
                     ),
                 }
             }
-            let _ = tx.send(BgResult::Firewall(status));
+            let _ = tx.send(BgResult::Firewall { base, direct });
         });
+    }
+
+    pub fn trigger_configure_direct_ethernet(&mut self, iface_name: String) {
+        if self.direct_eth_busy {
+            return;
+        }
+        let smb_port = self.settings.smb_port;
+        let udpfs_port = self.settings.udpfs_port;
+        let check_smb = self.settings.server_mode.uses_smb();
+        let check_udpfs = self.settings.server_mode.uses_udpfs();
+        let allowed_ps2 = self.settings.parsed_allowed_ps2_ip();
+
+        self.log_mgr.logger.info(
+            LogCategory::Network,
+            format!(
+                "Solicitando autorización UAC para configurar '{}' en cable directo (192.168.0.2/24 + Firewall)...",
+                iface_name
+            ),
+        );
+
+        match configure_direct_ethernet_elevated(&iface_name, smb_port, udpfs_port, allowed_ps2) {
+            Ok(()) => {
+                self.direct_eth_busy = true;
+                self.set_toast(
+                    format!("Aplicando configuración de cable directo en '{}'...", iface_name),
+                    theme::COLOR_INFO,
+                );
+                let tx = self.bg_tx.clone();
+                let logger = self.log_mgr.logger.clone();
+                thread::spawn(move || {
+                    for wait_ms in [1800u64, 2500, 3500] {
+                        thread::sleep(Duration::from_millis(wait_ms));
+                        let lan = list_lan_adapters();
+                        let physical_ethernets = list_physical_ethernet_adapters();
+                        let eth_net_category = physical_ethernets
+                            .iter()
+                            .find(|e| e.friendly_name == iface_name)
+                            .filter(|e| e.is_up)
+                            .and_then(|e| query_adapter_network_category(&e.friendly_name));
+                        let base =
+                            check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
+                        let direct = check_direct_cable_firewall_rules(
+                            smb_port,
+                            udpfs_port,
+                            check_smb,
+                            check_udpfs,
+                        );
+                        let ip_ok = physical_ethernets
+                            .iter()
+                            .find(|e| e.friendly_name == iface_name)
+                            .map(|e| e.has_direct_ps2_ip())
+                            .unwrap_or(false);
+
+                        let _ = tx.send(BgResult::Adapters {
+                            lan,
+                            physical_ethernets,
+                            eth_net_category,
+                        });
+                        let _ = tx.send(BgResult::Firewall {
+                            base,
+                            direct: direct.clone(),
+                        });
+
+                        if ip_ok && direct.is_ok() {
+                            let msg = format!(
+                                "Cable directo listo en '{}': IP 192.168.0.2/24 + Firewall cable directo activo.",
+                                iface_name
+                            );
+                            logger.success(LogCategory::Network, msg.clone());
+                            let _ = tx.send(BgResult::DirectEthernetDone {
+                                ok: true,
+                                message: msg,
+                            });
+                            return;
+                        }
+                    }
+
+                    let msg = format!(
+                        "Se ejecutó el ajuste en '{}'. Revisá arriba si ya figura 192.168.0.2/24 y las reglas de Firewall.",
+                        iface_name
+                    );
+                    logger.warn(LogCategory::Network, msg.clone());
+                    let _ = tx.send(BgResult::DirectEthernetDone {
+                        ok: false,
+                        message: msg,
+                    });
+                });
+            }
+            Err(e) => {
+                self.log_mgr.logger.error(LogCategory::Network, e.clone());
+                self.set_toast(e, theme::COLOR_RED);
+            }
+        }
+    }
+
+    pub fn trigger_restore_ethernet_dhcp(&mut self, iface_name: String) {
+        if self.direct_eth_busy {
+            return;
+        }
+        let smb_port = self.settings.smb_port;
+        let udpfs_port = self.settings.udpfs_port;
+        let check_smb = self.settings.server_mode.uses_smb();
+        let check_udpfs = self.settings.server_mode.uses_udpfs();
+
+        self.log_mgr.logger.info(
+            LogCategory::Network,
+            format!(
+                "Solicitando autorización UAC para restaurar DHCP automático en '{}'...",
+                iface_name
+            ),
+        );
+
+        match restore_ethernet_dhcp_elevated(&iface_name) {
+            Ok(()) => {
+                self.direct_eth_busy = true;
+                self.set_toast(
+                    format!("Restaurando DHCP en '{}'...", iface_name),
+                    theme::COLOR_INFO,
+                );
+                let tx = self.bg_tx.clone();
+                let logger = self.log_mgr.logger.clone();
+                thread::spawn(move || {
+                    for wait_ms in [1800u64, 2500] {
+                        thread::sleep(Duration::from_millis(wait_ms));
+                        let lan = list_lan_adapters();
+                        let physical_ethernets = list_physical_ethernet_adapters();
+                        let eth_net_category = physical_ethernets
+                            .iter()
+                            .find(|e| e.friendly_name == iface_name)
+                            .filter(|e| e.is_up)
+                            .and_then(|e| query_adapter_network_category(&e.friendly_name));
+                        let base =
+                            check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
+                        let direct = check_direct_cable_firewall_rules(
+                            smb_port,
+                            udpfs_port,
+                            check_smb,
+                            check_udpfs,
+                        );
+                        let dhcp_ok = physical_ethernets
+                            .iter()
+                            .find(|e| e.friendly_name == iface_name)
+                            .map(|e| e.dhcp_enabled)
+                            .unwrap_or(false);
+
+                        let _ = tx.send(BgResult::Adapters {
+                            lan,
+                            physical_ethernets,
+                            eth_net_category,
+                        });
+                        let _ = tx.send(BgResult::Firewall {
+                            base,
+                            direct: direct.clone(),
+                        });
+
+                        if dhcp_ok && !direct.is_ok() {
+                            let msg = format!(
+                                "Adaptador '{}' restaurado a DHCP automático y reglas de cable directo eliminadas.",
+                                iface_name
+                            );
+                            logger.success(LogCategory::Network, msg.clone());
+                            let _ = tx.send(BgResult::DirectEthernetDone {
+                                ok: true,
+                                message: msg,
+                            });
+                            return;
+                        }
+                    }
+
+                    let msg = format!(
+                        "Solicitud de restauración DHCP enviada a '{}'.",
+                        iface_name
+                    );
+                    logger.info(LogCategory::Network, msg.clone());
+                    let _ = tx.send(BgResult::DirectEthernetDone {
+                        ok: true,
+                        message: msg,
+                    });
+                });
+            }
+            Err(e) => {
+                self.log_mgr.logger.error(LogCategory::Network, e.clone());
+                self.set_toast(e, theme::COLOR_RED);
+            }
+        }
     }
 
     pub fn trigger_configure_firewall(&mut self) {
@@ -320,9 +545,15 @@ impl Ps2OplApp {
                     let mut final_st = FirewallStatus::Missing;
                     for wait_ms in [1800u64, 2500, 3500] {
                         thread::sleep(Duration::from_millis(wait_ms));
-                        let st = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
-                        final_st = st.clone();
-                        let _ = tx.send(BgResult::Firewall(st));
+                        let base = check_firewall_rules(smb_port, udpfs_port, check_smb, check_udpfs);
+                        let direct = check_direct_cable_firewall_rules(
+                            smb_port,
+                            udpfs_port,
+                            check_smb,
+                            check_udpfs,
+                        );
+                        final_st = base.clone();
+                        let _ = tx.send(BgResult::Firewall { base, direct });
                         if final_st.is_ok() {
                             logger.success(
                                 LogCategory::Firewall,
@@ -644,9 +875,25 @@ impl Ps2OplApp {
         // 2. Drain background worker results
         while let Ok(res) = self.bg_rx.try_recv() {
             match res {
-                BgResult::Adapters(adapters) => {
+                BgResult::Adapters {
+                    lan,
+                    physical_ethernets,
+                    eth_net_category,
+                } => {
                     let prev_ip = self.bound_ip;
-                    self.adapters = adapters;
+                    self.adapters = lan;
+                    self.physical_ethernets = physical_ethernets;
+                    self.eth_net_category = eth_net_category;
+                    // Keep selected direct Ethernet valid (default to first physical Ethernet)
+                    let still_exists = self.selected_direct_eth.as_deref().is_some_and(|name| {
+                        self.physical_ethernets.iter().any(|e| e.friendly_name == name)
+                    });
+                    if !still_exists {
+                        self.selected_direct_eth = self
+                            .physical_ethernets
+                            .first()
+                            .map(|e| e.friendly_name.clone());
+                    }
                     let new_ip = self.selected_adapter().map(|a| a.ipv4);
 
                     // Detect IP change while server is active and restart listener cleanly
@@ -675,8 +922,20 @@ impl Ps2OplApp {
                         }
                     }
                 }
-                BgResult::Firewall(status) => {
-                    self.firewall_status = status;
+                BgResult::Firewall { base, direct } => {
+                    self.firewall_status = base;
+                    self.direct_fw_status = direct;
+                }
+                BgResult::DirectEthernetDone { ok, message } => {
+                    self.direct_eth_busy = false;
+                    self.set_toast(
+                        message,
+                        if ok {
+                            theme::COLOR_GREEN
+                        } else {
+                            theme::COLOR_YELLOW
+                        },
+                    );
                 }
                 BgResult::Library(snap) => {
                     self.library = Some(snap);

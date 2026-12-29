@@ -2,6 +2,18 @@
 
 Todos los cambios relevantes de **PS2 OPL Server** se documentan en este archivo.
 
+## [Unreleased]
+
+### Agregado
+- **Configuración en 1 clic de Cable Ethernet Directo PC ↔ PS2 en Windows (`PS2OPLServer.exe` y `ps2opl-cli.exe`)**:
+  - Detección de placas Ethernet físicas incluso en estado DHCP, APIPA (`169.254.x.x`) o sin enlace (`PS2 apagada`).
+  - Nueva tarjeta opcional en **Configuración** (*Cable Ethernet Directo PC ↔ PS2 · 1 clic*) con elevación UAC puntual (`PowerShell -EncodedCommand`):
+    - Asigna IP fija `192.168.0.2 / 255.255.255.0` sin puerta de enlace (sin tocar el Wi-Fi).
+    - Cambia el perfil activo a **Privado** si el enlace está levantado y crea reglas estrictas de Firewall (`localip=192.168.0.2`, `remoteip=192.168.0.0/24`, `profile=private,public`) para evitar bloqueos por **"Red no identificada (Pública)"** en Windows 10/11.
+    - Botón complementario **Restaurar DHCP (automático · UAC)** para revertir la placa a configuración de fábrica y limpiar las reglas de cable directo.
+  - Aviso contextual en el Panel Principal y Diagnóstico cuando se detecta una placa Ethernet en APIPA o en *Red Pública* sin reglas de cable directo.
+  - Paso 4/4 opcional en el asistente interactivo de `ps2opl-cli.exe` en Windows (paridad con el Paso 4/4 de Linux).
+
 ## [2.0.0] - 2026-12-24
 
 ### Agregado

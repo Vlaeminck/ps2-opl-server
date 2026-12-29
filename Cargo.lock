@@ -2463,6 +2463,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "ps2opl-smb",
+ "ps2opl-sys",
  "ps2opl-udpfs",
 ]
 

@@ -6,6 +6,8 @@ use std::os::windows::process::CommandExt;
 
 pub const FIREWALL_RULE_NAME: &str = "PS2 OPL Server SMBv1";
 pub const FIREWALL_UDPFS_RULE_NAME: &str = "PS2 OPL Server UDPFS";
+pub const FIREWALL_DIRECT_SMB_RULE_NAME: &str = "PS2 OPL Server SMBv1 (Cable Directo)";
+pub const FIREWALL_DIRECT_UDPFS_RULE_NAME: &str = "PS2 OPL Server UDPFS (Cable Directo)";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -76,6 +78,31 @@ pub fn check_firewall_rules(
     }
     if check_udpfs {
         let st = check_single_rule(FIREWALL_UDPFS_RULE_NAME, 17, udpfs_port);
+        if !st.is_ok() {
+            return st;
+        }
+    }
+    FirewallStatus::Configured
+}
+
+/// Checks whether the strictly-scoped direct-cable firewall rules
+/// (`localip=192.168.0.2`, `remoteip=192.168.0.0/24`, `profile=private,public`) are active.
+/// These rules ensure Windows' "Unidentified Network (Public)" never blocks a direct PS2 cable
+/// without weakening security on Wi-Fi or public networks.
+pub fn check_direct_cable_firewall_rules(
+    smb_port: u16,
+    udpfs_port: u16,
+    check_smb: bool,
+    check_udpfs: bool,
+) -> FirewallStatus {
+    if check_smb {
+        let st = check_single_rule(FIREWALL_DIRECT_SMB_RULE_NAME, 6, smb_port);
+        if !st.is_ok() {
+            return st;
+        }
+    }
+    if check_udpfs {
+        let st = check_single_rule(FIREWALL_DIRECT_UDPFS_RULE_NAME, 17, udpfs_port);
         if !st.is_ok() {
             return st;
         }
@@ -212,6 +239,192 @@ pub fn configure_firewall_rule_elevated(port: u16, scope: FirewallScope) -> Resu
     configure_firewall_rules_elevated(port, crate::settings::DEFAULT_UDPFS_PORT, scope)
 }
 
+/// Escapes a string for safe inclusion inside a PowerShell single-quoted literal `'...'`.
+fn escape_ps_single_quoted(s: &str) -> Result<String, String> {
+    if s.trim().is_empty() {
+        return Err("El nombre del adaptador Ethernet no puede estar vacío.".to_string());
+    }
+    if s.chars().any(|c| c.is_control()) {
+        return Err("Nombre de adaptador Ethernet inválido.".to_string());
+    }
+    Ok(s.replace('\'', "''"))
+}
+
+/// Encodes a PowerShell script as UTF-16LE Base64 for `powershell.exe -EncodedCommand`.
+/// Avoids all `cmd.exe` quoting issues and natively supports accented adapter names
+/// (e.g. `Conexión de área local`).
+pub fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] } else { 0 };
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if i + 1 < bytes.len() {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < bytes.len() {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+/// Builds the elevated PowerShell script for 1-click Direct Ethernet PC <-> PS2 setup:
+/// 1. Assigns static IPv4 192.168.0.2 / 255.255.255.0 (no gateway) on the selected Ethernet adapter.
+/// 2. Switches its active NetConnectionProfile to Private if link is currently up.
+/// 3. Creates/updates normal Private LAN firewall rules AND strictly-scoped direct-cable rules
+///    (`localip=192.168.0.2`, `remoteip=192.168.0.0/24` or specific PS2 IP, `profile=private,public`)
+///    so Windows "Unidentified Network (Public)" never blocks the PS2, while keeping Wi-Fi safe.
+pub fn build_direct_ethernet_ps_script(
+    interface_alias: &str,
+    smb_port: u16,
+    udpfs_port: u16,
+    allowed_ps2_ip: Option<Ipv4Addr>,
+) -> Result<String, String> {
+    let safe_alias = escape_ps_single_quoted(interface_alias)?;
+    let direct_remote = allowed_ps2_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| crate::network::DIRECT_PS2_SUBNET.to_string());
+    let lan_remote = allowed_ps2_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "localsubnet".to_string());
+    let local_ip = crate::network::DIRECT_PS2_PC_IP;
+    let mask = crate::network::DIRECT_PS2_MASK;
+
+    Ok(format!(
+        "$ifName = '{safe_alias}'\n\
+         & netsh interface ipv4 set address name=\"$ifName\" source=static address={local_ip} mask={mask} gateway=none store=persistent | Out-Null\n\
+         $prof = Get-NetConnectionProfile -InterfaceAlias $ifName -ErrorAction SilentlyContinue | Select-Object -First 1\n\
+         if ($prof -and $prof.NetworkCategory -ne 'Private') {{\n\
+             Set-NetConnectionProfile -InterfaceIndex $prof.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue | Out-Null\n\
+         }}\n\
+         & netsh advfirewall firewall delete rule name='{smb_name}' | Out-Null\n\
+         & netsh advfirewall firewall add rule name='{smb_name}' dir=in action=allow protocol=TCP localport={smb_port} profile=private remoteip={lan_remote} description='Permite conexiones SMBv1 de Open PS2 Loader desde la red local.' | Out-Null\n\
+         & netsh advfirewall firewall delete rule name='{udp_name}' | Out-Null\n\
+         & netsh advfirewall firewall add rule name='{udp_name}' dir=in action=allow protocol=UDP localport={udpfs_port} profile=private remoteip={lan_remote} description='Permite conexiones UDPFS de alta velocidad para PlayStation 2 desde la red local.' | Out-Null\n\
+         & netsh advfirewall firewall delete rule name='{direct_smb}' | Out-Null\n\
+         & netsh advfirewall firewall add rule name='{direct_smb}' dir=in action=allow protocol=TCP localport={smb_port} profile=private,public localip={local_ip} remoteip={direct_remote} description='Cable directo PS2 SMBv1 (restringido a 192.168.0.2 y subred LAN).' | Out-Null\n\
+         & netsh advfirewall firewall delete rule name='{direct_udp}' | Out-Null\n\
+         & netsh advfirewall firewall add rule name='{direct_udp}' dir=in action=allow protocol=UDP localport={udpfs_port} profile=private,public localip={local_ip} remoteip={direct_remote} description='Cable directo PS2 UDPFS (restringido a 192.168.0.2 y subred LAN).' | Out-Null\n",
+        smb_name = FIREWALL_RULE_NAME,
+        udp_name = FIREWALL_UDPFS_RULE_NAME,
+        direct_smb = FIREWALL_DIRECT_SMB_RULE_NAME,
+        direct_udp = FIREWALL_DIRECT_UDPFS_RULE_NAME,
+    ))
+}
+
+/// Builds the elevated PowerShell script to restore an Ethernet adapter back to DHCP
+/// and clean up the direct-cable firewall rules.
+pub fn build_restore_dhcp_ps_script(interface_alias: &str) -> Result<String, String> {
+    let safe_alias = escape_ps_single_quoted(interface_alias)?;
+    Ok(format!(
+        "$ifName = '{safe_alias}'\n\
+         & netsh interface ipv4 set address name=\"$ifName\" source=dhcp | Out-Null\n\
+         & netsh interface ipv4 set dnsservers name=\"$ifName\" source=dhcp | Out-Null\n\
+         & netsh advfirewall firewall delete rule name='{direct_smb}' | Out-Null\n\
+         & netsh advfirewall firewall delete rule name='{direct_udp}' | Out-Null\n",
+        direct_smb = FIREWALL_DIRECT_SMB_RULE_NAME,
+        direct_udp = FIREWALL_DIRECT_UDPFS_RULE_NAME,
+    ))
+}
+
+#[cfg(windows)]
+fn run_elevated_powershell(script: &str, cancel_err: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let encoded = encode_powershell_utf16le_base64(script);
+    let params = format!(
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {}",
+        encoded
+    );
+
+    let verb = to_wide_null("runas");
+    let file = to_wide_null("powershell.exe");
+    let params_w = to_wide_null(&params);
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params_w.as_ptr(),
+            std::ptr::null(),
+            SW_HIDE,
+        )
+    };
+
+    if (res as isize) <= 32 {
+        return Err(cancel_err.to_string());
+    }
+    Ok(())
+}
+
+/// Configures the chosen physical Ethernet adapter for direct PC <-> PS2 cable
+/// (`192.168.0.2/24`, no gateway) and adds strictly-scoped Firewall rules in ONE UAC prompt.
+/// Always opt-in: never called automatically without explicit user action.
+pub fn configure_direct_ethernet_elevated(
+    interface_alias: &str,
+    smb_port: u16,
+    udpfs_port: u16,
+    allowed_ps2_ip: Option<Ipv4Addr>,
+) -> Result<(), String> {
+    let script = build_direct_ethernet_ps_script(
+        interface_alias,
+        smb_port,
+        udpfs_port,
+        allowed_ps2_ip,
+    )?;
+
+    #[cfg(not(windows))]
+    {
+        let _ = script;
+        return Err("Solo disponible en Windows".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        run_elevated_powershell(
+            &script,
+            "No se completó la autorización UAC para configurar el cable directo Ethernet.",
+        )
+    }
+}
+
+/// Restores the chosen Ethernet adapter back to automatic DHCP and removes direct-cable
+/// firewall rules in ONE UAC prompt.
+pub fn restore_ethernet_dhcp_elevated(interface_alias: &str) -> Result<(), String> {
+    let script = build_restore_dhcp_ps_script(interface_alias)?;
+
+    #[cfg(not(windows))]
+    {
+        let _ = script;
+        return Err("Solo disponible en Windows".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        run_elevated_powershell(
+            &script,
+            "No se completó la autorización UAC para restaurar DHCP en el adaptador Ethernet.",
+        )
+    }
+}
+
 /// Checks if TCP `port` is occupied by another process (reporting PID and executable name),
 /// blocked by Windows excluded port ranges, or available.
 pub fn check_port_availability(bind_ip: Ipv4Addr, port: u16, server_is_running: bool) -> PortStatus {
@@ -343,4 +556,52 @@ fn resolve_process_name(pid: u32) -> Option<String> {
 #[cfg(windows)]
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_powershell_utf16le_base64_encoding() {
+        // "hi" in UTF-16LE is [0x68, 0x00, 0x69, 0x00] -> Base64 "aABpAA=="
+        assert_eq!(encode_powershell_utf16le_base64("hi"), "aABpAA==");
+        // "A" in UTF-16LE is [0x41, 0x00] -> Base64 "QQA="
+        assert_eq!(encode_powershell_utf16le_base64("A"), "QQA=");
+    }
+
+    #[test]
+    fn test_direct_ethernet_script_generation_and_escaping() {
+        let script = build_direct_ethernet_ps_script(
+            "Conexión de área local",
+            1024,
+            62966,
+            None,
+        )
+        .unwrap();
+        assert!(script.contains("$ifName = 'Conexión de área local'"));
+        assert!(script.contains("address=192.168.0.2 mask=255.255.255.0 gateway=none"));
+        assert!(script.contains("profile=private,public localip=192.168.0.2 remoteip=192.168.0.0/24"));
+        assert!(script.contains(FIREWALL_DIRECT_UDPFS_RULE_NAME));
+        assert!(script.contains(FIREWALL_DIRECT_SMB_RULE_NAME));
+        assert!(script.contains("Set-NetConnectionProfile"));
+
+        // Single quotes are safely doubled inside PowerShell literals
+        let quoted = build_direct_ethernet_ps_script("Tom's Eth", 1024, 62966, Some(Ipv4Addr::new(192, 168, 0, 10))).unwrap();
+        assert!(quoted.contains("$ifName = 'Tom''s Eth'"));
+        assert!(quoted.contains("remoteip=192.168.0.10"));
+
+        // Control chars and empty names are rejected
+        assert!(build_direct_ethernet_ps_script("", 1024, 62966, None).is_err());
+        assert!(build_direct_ethernet_ps_script("Eth\nwhoami", 1024, 62966, None).is_err());
+    }
+
+    #[test]
+    fn test_restore_dhcp_script_generation() {
+        let script = build_restore_dhcp_ps_script("Ethernet").unwrap();
+        assert!(script.contains("source=dhcp"));
+        assert!(script.contains("dnsservers"));
+        assert!(script.contains(FIREWALL_DIRECT_UDPFS_RULE_NAME));
+        assert!(script.contains(FIREWALL_DIRECT_SMB_RULE_NAME));
+    }
 }

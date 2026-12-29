@@ -8,6 +8,7 @@ use crate::linux_net::{
     inspect_linux_network, set_linux_wifi_enabled, setup_ps2_ethernet_profile,
 };
 use crate::ui::Theme;
+use crate::win_net::{inspect_windows_network, setup_windows_direct_ethernet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliMode {
@@ -53,11 +54,17 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
     let r = theme.reset();
     let b = theme.bold();
 
-    // Detect whether Linux NetworkManager step applies (4 steps on Linux with nmcli, 3 on Windows)
+    // Detect whether OS-specific Ethernet Step 4/4 applies (Linux nmcli or Windows physical Ethernet)
     let initial_ips = detect_local_ipv4s();
     let linux_net = inspect_linux_network(&initial_ips);
     let has_linux_net_step = linux_net.has_nmcli && linux_net.ethernet_dev.is_some();
-    let total_steps = if has_linux_net_step { 4 } else { 3 };
+    let win_net = inspect_windows_network(1024, 62966);
+    let has_win_net_step = !has_linux_net_step && win_net.ethernet_name.is_some();
+    let total_steps = if has_linux_net_step || has_win_net_step {
+        4
+    } else {
+        3
+    };
 
     // Step 1: Auto-detect mounted USB drives & local PS2SMB folders
     let candidates = discover_candidates();
@@ -377,6 +384,102 @@ pub fn run_wizard(theme: &Theme) -> io::Result<WizardChoice> {
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 4 (Windows): Optional 1-click Direct Ethernet PC <-> PS2 setup (192.168.0.2 + Firewall UAC)
+    if has_win_net_step {
+        if let Some(ref eth_name) = win_net.ethernet_name {
+            println!();
+            theme.print_section_top("PASO 4/4 · CONEXIÓN ETHERNET DIRECTA (WINDOWS · OPCIONAL)");
+            let fully_ready = win_net.has_192_168_0_2 && win_net.direct_fw_ready;
+            let status_txt = if fully_ready {
+                format!(
+                    "{gr}192.168.0.2/24 + Firewall cable directo LISTOS{r}",
+                    gr = theme.green()
+                )
+            } else if win_net.has_192_168_0_2 {
+                format!(
+                    "{yl}192.168.0.2/24 lista · sin regla de Firewall para Red Pública{r}",
+                    yl = theme.yellow()
+                )
+            } else {
+                format!("{yl}{}{r}", win_net.ethernet_status, yl = theme.yellow())
+            };
+            println!(
+                "  {bd}│{r}  {m}Placa Ethernet:{r} {w}{eth_name}{r} · {status_txt}",
+                bd = theme.border(),
+                m = theme.muted(),
+                w = theme.white()
+            );
+            if win_net.net_category.as_deref() == Some("Public") {
+                println!(
+                    "  {bd}│{r}  {yl}Aviso:{r} {m}Windows clasificó este cable como Red Pública (Red no identificada).{r}",
+                    bd = theme.border(),
+                    yl = theme.yellow(),
+                    m = theme.muted()
+                );
+            }
+            println!("  {bd}│{r}", bd = theme.border());
+
+            let (default_win_opt, opt1_rec, opt2_rec) = if fully_ready {
+                ("2", "", format!(" {gr}{b}[Ya lista]{r}", gr = theme.green()))
+            } else {
+                ("2", "", String::new())
+            };
+            println!(
+                "  {bd}│{r}   {cy}{b}[1]{r} {w}Preparar cable directo PC ↔ PS2 (192.168.0.2/24 + Firewall · UAC){r}{gr}{b}{opt1_rec}{r}",
+                bd = theme.border(),
+                cy = theme.ps2_cyan(),
+                w = theme.white(),
+                gr = theme.green()
+            );
+            println!(
+                "  {bd}│{r}   {cy}{b}[2]{r} {w}No tocar la red{r} {m}(uso router o mi Ethernet ya funciona){r}{opt2_rec}",
+                bd = theme.border(),
+                cy = theme.ps2_cyan(),
+                w = theme.white(),
+                m = theme.muted()
+            );
+            theme.print_section_bottom();
+
+            let configure_win_eth = loop {
+                let input = read_line(&format!(
+                    "  {cy}❯{r} Red Ethernet {m}[{default_win_opt}]{r}: ",
+                    cy = theme.ps2_cyan(),
+                    m = theme.muted()
+                ))?;
+                let pick = if input.is_empty() {
+                    default_win_opt
+                } else {
+                    input.as_str()
+                };
+                match pick {
+                    "1" => break true,
+                    "2" => break false,
+                    _ => println!("  {rd}✗ Elegí 1 o 2.{r}", rd = theme.red()),
+                }
+            };
+
+            if configure_win_eth {
+                match setup_windows_direct_ethernet(eth_name, 1024, 62966) {
+                    Ok(()) => {
+                        println!(
+                            "  {gr}✓{r} Solicitud UAC enviada para {cy}{eth_name}{r} ({w}192.168.0.2/24 + Firewall cable directo{r}).",
+                            gr = theme.green(),
+                            cy = theme.ps2_cyan(),
+                            w = theme.white()
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(2200));
+                    }
+                    Err(e) => {
+                        println!(
+                            "  {yl}! No se pudo aplicar la configuración ({e}).{r}",
+                            yl = theme.yellow()
+                        );
                     }
                 }
             }

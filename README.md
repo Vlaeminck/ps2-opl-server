@@ -74,15 +74,25 @@ Si ya usás tu propio OPL clásico en la Memory Card, **PS2 OPL Server** tambié
 
 Si conectás la PS2 **directo al puerto Ethernet de tu PC** mientras seguís usando Wi-Fi para Internet:
 
-1. Abrí **Panel de control → Centro de redes y recursos compartidos → Cambiar configuración del adaptador** (o presioná `Win + R` y escribí `ncpa.cpl`).
-2. Hacé clic derecho en tu placa **Ethernet** → **Propiedades** → seleccioná **Protocolo de Internet versión 4 (TCP/IPv4)** → **Propiedades**.
-3. Elegí **Usar la siguiente dirección IP** y cargá exactamente:
+#### Opción rápida (1 clic desde la app — Recomendado)
+
+1. Abrí **`PS2OPLServer.exe`** y entrá a la pestaña **Configuración**.
+2. En la tarjeta **Cable Ethernet Directo PC ↔ PS2 (1 clic · Opcional)**, elegí tu placa Ethernet (se detecta incluso si está en DHCP, APIPA `169.254.x.x` o con el cable desconectado).
+3. Presioná **Configurar cable directo (192.168.0.2 · UAC)** y aceptá el único permiso de Windows:
+   - Asigna IP fija `192.168.0.2` / máscara `255.255.255.0` sin puerta de enlace (no toca tu Wi-Fi).
+   - Pasa el perfil a **Red Privada** si el cable ya está activo y crea reglas estrictas de Firewall (`localip=192.168.0.2` + `remoteip=192.168.0.0/24`) para que **"Red no identificada (Pública)"** en Windows 10/11 nunca bloquee a la PS2.
+   - Si alguna vez querés volver a conectar esa placa a un router, presioná **Restaurar DHCP (automático · UAC)** en la misma pantalla.
+4. Volvé al **Panel Principal** y presioná **INICIAR SERVIDOR**.
+
+#### Alternativa manual (`ncpa.cpl`)
+
+1. Presioná `Win + R`, escribí `ncpa.cpl` y apretá Enter.
+2. Hacé clic derecho en tu placa **Ethernet** → **Propiedades** → **Protocolo de Internet versión 4 (TCP/IPv4)** → **Propiedades**.
+3. Elegí **Usar la siguiente dirección IP** y cargá:
    - **Dirección IP:** `192.168.0.2`
    - **Máscara de subred:** `255.255.255.0`
-   - **Puerta de enlace predeterminada:** *(dejar en blanco — así Windows sigue usando tu Wi-Fi para Internet sin conflictos)*
-   - **Servidores DNS:** *(dejar en blanco)*
-4. Presioná **Aceptar**.
-5. En **`PS2OPLServer.exe`**, el programa detectará automáticamente la placa **Ethernet (`192.168.0.2`)** incluso si la PS2 todavía está apagada. Presioná **Configurar** en *Firewall* (una sola vez) e **INICIAR SERVIDOR**.
+   - **Puerta de enlace predeterminada y DNS:** *(dejar en blanco — así Windows sigue usando tu Wi-Fi para Internet sin conflictos)*
+4. Presioná **Aceptar**. Si Windows marca esa conexión como *Red Pública (Red no identificada)*, cambiala a **Privada** o usá el botón de 1 clic de arriba.
 
 *(Si usás `OPNPS2LD-PS2OPLServer.ELF`, la PS2 ya viene configurada por defecto con IP `192.168.0.10` y máscara `255.255.255.0`, lista para hablar directo con `192.168.0.2`.)*
 
@@ -147,7 +157,9 @@ Al ejecutarlo sin parámetros, el **asistente Plug & Play** hace todo automátic
 1. Escanea tus pendrives USB / discos montados (`/media`, `/run/media`, `/mnt`) y `~/PS2SMB` (o `C:\`–`Z:\` en Windows) mostrando cuántos juegos `.iso`/`.zso` encontró en cada uno.
 2. Te permite elegir con un número o **arrastrar cualquier carpeta** directo a la terminal.
 3. Crea `DVD`, `CD`, `VMC`, `CFG`, `ART` si faltan y configura escritura para `CFG` y `VMC`.
-4. **En Linux (Paso 4 automático):** detecta tu placa Ethernet y ofrece crear y activar automáticamente el perfil **`PS2-OPL` (`192.168.0.2/24`, autoconexión)** para cable directo a la PS2 — y si detecta que tu Wi-Fi está en la misma subred `192.168.0.x`, te pregunta si querés **pausar el Wi-Fi temporalmente** mientras jugás (**se reactiva solo al cerrar con `Ctrl+C`**). También te avisa si `ufw` estuviera bloqueando `UDP 62966` / `TCP 1024`.
+4. **Paso 4 automático de red Ethernet:**
+   - **En Linux:** detecta tu placa Ethernet y ofrece crear y activar el perfil **`PS2-OPL` (`192.168.0.2/24`, autoconexión)** para cable directo a la PS2 — y si detecta que tu Wi-Fi está en la misma subred `192.168.0.x`, te pregunta si querés **pausar el Wi-Fi temporalmente** mientras jugás (**se reactiva solo al cerrar con `Ctrl+C`**). También avisa si `ufw` estuviera bloqueando `UDP 62966` / `TCP 1024`.
+   - **En Windows:** detecta tu placa Ethernet física (incluso en DHCP/APIPA) y ofrece prepararla en 1 clic (`192.168.0.2/24` + reglas de Firewall para cable directo vía UAC) o dejar la red sin tocar si usás router.
 
 Para servidores sin pantalla o arranque automático (`systemd`), pasá `--root` para saltear el asistente:
 

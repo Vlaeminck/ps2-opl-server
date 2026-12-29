@@ -1,5 +1,62 @@
 use std::net::Ipv4Addr;
 
+pub const DIRECT_PS2_PC_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 2);
+pub const DIRECT_PS2_MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+pub const DIRECT_PS2_SUBNET: &str = "192.168.0.0/24";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhysicalEthernetAdapter {
+    pub id: String,
+    pub friendly_name: String,
+    pub description: String,
+    pub current_ipv4: Option<Ipv4Addr>,
+    pub subnet_mask: Option<Ipv4Addr>,
+    pub gateway: Option<Ipv4Addr>,
+    pub is_up: bool,
+    pub dhcp_enabled: bool,
+}
+
+impl PhysicalEthernetAdapter {
+    /// True when configured for direct PC <-> PS2 cable (192.168.0.2/24 without gateway).
+    pub fn has_direct_ps2_ip(&self) -> bool {
+        self.current_ipv4 == Some(DIRECT_PS2_PC_IP)
+            && self.subnet_mask == Some(DIRECT_PS2_MASK)
+            && self.gateway.is_none()
+    }
+
+    pub fn is_apipa(&self) -> bool {
+        matches!(self.current_ipv4, Some(ip) if ip.octets()[0] == 169 && ip.octets()[1] == 254)
+    }
+
+    pub fn status_summary(&self) -> String {
+        if self.has_direct_ps2_ip() {
+            if self.is_up {
+                "192.168.0.2/24 · Conectado (Listo para PS2)".to_string()
+            } else {
+                "192.168.0.2/24 · Sin enlace (PS2 apagada, listo)".to_string()
+            }
+        } else if self.is_apipa() {
+            let ip = self.current_ipv4.unwrap();
+            format!("{} (APIPA / DHCP sin router)", ip)
+        } else if let Some(ip) = self.current_ipv4 {
+            let mode = if self.dhcp_enabled { "DHCP" } else { "Estática" };
+            if self.is_up {
+                format!("{} ({} · Conectado)", ip, mode)
+            } else {
+                format!("{} ({} · Sin enlace)", ip, mode)
+            }
+        } else if self.dhcp_enabled {
+            "Sin IP (DHCP · cable sin enlace)".to_string()
+        } else {
+            "Sin IP asignada".to_string()
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        format!("{} — {}", self.friendly_name, self.status_summary())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
     Ethernet,
@@ -340,6 +397,175 @@ fn enumerate_adapters_os() -> Vec<NetworkAdapter> {
     Vec::new()
 }
 
+/// Lists ALL physical (non-virtual) Ethernet adapters on Windows, INCLUDING adapters
+/// that currently have DHCP without an IP, APIPA (169.254.x.x), or disconnected media.
+/// Used by the 1-click "Cable Ethernet Directo PC <-> PS2" assistant.
+pub fn list_physical_ethernet_adapters() -> Vec<PhysicalEthernetAdapter> {
+    let mut list = enumerate_physical_ethernet_os();
+    list.sort_by_key(|a| {
+        let ps2_rank = if a.has_direct_ps2_ip() { 0 } else { 1 };
+        let up_rank = if a.is_up { 0 } else { 1 };
+        (ps2_rank, up_rank, a.friendly_name.clone())
+    });
+    list
+}
+
+#[cfg(windows)]
+fn enumerate_physical_ethernet_os() -> Vec<PhysicalEthernetAdapter> {
+    use std::ffi::CStr;
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX,
+        IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_PREFIX;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u8> = vec![0u8; size as usize];
+
+    unsafe {
+        let mut ret = GetAdaptersAddresses(
+            AF_INET as u32,
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+            &mut size,
+        );
+        if ret == ERROR_BUFFER_OVERFLOW {
+            buf.resize(size as usize, 0);
+            ret = GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            );
+        }
+        if ret != NO_ERROR {
+            return Vec::new();
+        }
+
+        let mut results = Vec::new();
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !cur.is_null() {
+            let a = &*cur;
+            if a.IfType == IF_TYPE_ETHERNET_CSMACD {
+                let friendly_name = wide_ptr_to_string(a.FriendlyName);
+                let description = wide_ptr_to_string(a.Description);
+                if !looks_virtual_name(&friendly_name, &description) {
+                    let is_up = a.OperStatus == IfOperStatusUp;
+                    let dhcp_enabled = (a.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED) != 0;
+                    let id = if !a.AdapterName.is_null() {
+                        CStr::from_ptr(a.AdapterName as *const i8)
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        String::new()
+                    };
+
+                    let mut gateway: Option<Ipv4Addr> = None;
+                    let mut gw = a.FirstGatewayAddress;
+                    while !gw.is_null() {
+                        let g = &*gw;
+                        if !g.Address.lpSockaddr.is_null()
+                            && (*g.Address.lpSockaddr).sa_family == AF_INET
+                        {
+                            let sin = &*(g.Address.lpSockaddr as *const SOCKADDR_IN);
+                            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr));
+                            if !ip.is_unspecified() {
+                                gateway = Some(ip);
+                                break;
+                            }
+                        }
+                        gw = g.Next;
+                    }
+
+                    let mut current_ipv4: Option<Ipv4Addr> = None;
+                    let mut subnet_mask: Option<Ipv4Addr> = None;
+                    let mut uni = a.FirstUnicastAddress;
+                    while !uni.is_null() {
+                        let u = &*uni;
+                        if !u.Address.lpSockaddr.is_null()
+                            && (*u.Address.lpSockaddr).sa_family == AF_INET
+                        {
+                            let sin = &*(u.Address.lpSockaddr as *const SOCKADDR_IN);
+                            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr));
+                            if !ip.is_unspecified() && !ip.is_loopback() {
+                                current_ipv4 = Some(ip);
+                                subnet_mask = Some(prefix_len_to_mask(u.OnLinkPrefixLength));
+                                break;
+                            }
+                        }
+                        uni = u.Next;
+                    }
+
+                    results.push(PhysicalEthernetAdapter {
+                        id,
+                        friendly_name,
+                        description,
+                        current_ipv4,
+                        subnet_mask,
+                        gateway,
+                        is_up,
+                        dhcp_enabled,
+                    });
+                }
+            }
+            cur = a.Next;
+        }
+        results
+    }
+}
+
+#[cfg(not(windows))]
+fn enumerate_physical_ethernet_os() -> Vec<PhysicalEthernetAdapter> {
+    Vec::new()
+}
+
+/// Queries the active Windows Network Category (`Private`, `Public`, or `DomainAuthenticated`)
+/// for a given adapter friendly name without administrator privileges.
+/// Returns `None` when the adapter has no active link (e.g. PS2 is powered off).
+pub fn query_adapter_network_category(friendly_name: &str) -> Option<String> {
+    #[cfg(not(windows))]
+    {
+        let _ = friendly_name;
+        None
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if friendly_name.is_empty() || friendly_name.chars().any(|c| c.is_control()) {
+            return None;
+        }
+        let escaped = friendly_name.replace('\'', "''");
+        let script = format!(
+            "$p = Get-NetConnectionProfile -InterfaceAlias '{}' -ErrorAction SilentlyContinue | Select-Object -First 1; \
+             if ($p) {{ Write-Output $p.NetworkCategory }}",
+            escaped
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd.output().ok()?;
+        let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if val.is_empty() {
+            None
+        } else {
+            Some(val)
+        }
+    }
+}
+
 #[cfg(windows)]
 unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
     if ptr.is_null() {
@@ -441,5 +667,54 @@ mod tests {
     fn test_prefix_mask_conversion() {
         assert_eq!(prefix_len_to_mask(24), Ipv4Addr::new(255, 255, 255, 0));
         assert_eq!(prefix_len_to_mask(16), Ipv4Addr::new(255, 255, 0, 0));
+    }
+
+    #[test]
+    fn test_physical_ethernet_status_helpers() {
+        let ready = PhysicalEthernetAdapter {
+            id: "1".into(),
+            friendly_name: "Ethernet".into(),
+            description: "Realtek PCIe GbE".into(),
+            current_ipv4: Some(DIRECT_PS2_PC_IP),
+            subnet_mask: Some(DIRECT_PS2_MASK),
+            gateway: None,
+            is_up: false,
+            dhcp_enabled: false,
+        };
+        assert!(ready.has_direct_ps2_ip());
+        assert!(!ready.is_apipa());
+        assert!(ready.status_summary().contains("192.168.0.2/24"));
+
+        let apipa = PhysicalEthernetAdapter {
+            id: "2".into(),
+            friendly_name: "Ethernet 2".into(),
+            description: "Intel Ethernet".into(),
+            current_ipv4: Some(Ipv4Addr::new(169, 254, 10, 20)),
+            subnet_mask: Some(Ipv4Addr::new(255, 255, 0, 0)),
+            gateway: None,
+            is_up: true,
+            dhcp_enabled: true,
+        };
+        assert!(!apipa.has_direct_ps2_ip());
+        assert!(apipa.is_apipa());
+        assert!(apipa.status_summary().contains("APIPA"));
+
+        let fresh_dhcp = PhysicalEthernetAdapter {
+            id: "3".into(),
+            friendly_name: "Ethernet".into(),
+            description: "USB LAN".into(),
+            current_ipv4: None,
+            subnet_mask: None,
+            gateway: None,
+            is_up: false,
+            dhcp_enabled: true,
+        };
+        assert!(!fresh_dhcp.has_direct_ps2_ip());
+        assert!(fresh_dhcp.status_summary().contains("DHCP"));
+
+        // Non-destructive live physical Ethernet check on this Windows host
+        for eth in list_physical_ethernet_adapters() {
+            println!("LIVE PHYS ETH: {} ({})", eth.display_label(), eth.description);
+        }
     }
 }

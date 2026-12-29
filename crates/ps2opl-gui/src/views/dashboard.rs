@@ -75,6 +75,36 @@ pub fn show(ui: &mut Ui, app: &mut Ps2OplApp) {
         }
     }
 
+    // Direct-cable helper banner (ONLY shown on fresh Windows PCs with APIPA 169.254.x.x Ethernet
+    // or when an active direct cable is classified as Public without direct-cable Firewall rules)
+    let needs_direct_eth_help = app.physical_ethernets.iter().any(|e| e.is_apipa())
+        || (app.eth_net_category.as_deref() == Some("Public")
+            && app
+                .physical_ethernets
+                .iter()
+                .any(|e| e.is_up && e.has_direct_ps2_ip())
+            && !app.direct_fw_status.is_ok());
+
+    if needs_direct_eth_help {
+        theme::alert_frame(theme::COLOR_YELLOW).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(
+                        "¿Conectás la PS2 por cable Ethernet directo? Tu placa Ethernet está en DHCP/APIPA o en Red Pública (Red no identificada).",
+                    )
+                    .strong()
+                    .color(theme::COLOR_YELLOW),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Preparar cable directo (1 clic)").clicked() {
+                        app.active_tab = ActiveTab::Settings;
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
+    }
+
     // 2. Main 3-Column Cards: Conexión | Biblioteca | Configuración OPL
     ui.columns(3, |cols| {
         show_connection_card(&mut cols[0], app);

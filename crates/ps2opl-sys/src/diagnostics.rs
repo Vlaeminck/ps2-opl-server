@@ -4,9 +4,15 @@ use std::path::Path;
 
 use ps2opl_smb::MetricsSnapshot;
 
-use crate::firewall::{check_firewall_rules, check_port_availability, FirewallStatus, PortStatus};
+use crate::firewall::{
+    check_direct_cable_firewall_rules, check_firewall_rules, check_port_availability,
+    FirewallStatus, PortStatus,
+};
 use crate::fs_manager::{scan_library, DiskStatus};
-use crate::network::{is_invalid_lan_ip, NetworkAdapter};
+use crate::network::{
+    is_invalid_lan_ip, list_physical_ethernet_adapters, query_adapter_network_category,
+    AdapterKind, NetworkAdapter, DIRECT_PS2_PC_IP,
+};
 use crate::settings::AppSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,14 +106,22 @@ pub fn run_diagnostics(
             });
         }
         None => {
+            let phys_eths = list_physical_ethernet_adapters();
+            let eth_hint = if let Some(eth) = phys_eths.first() {
+                format!(
+                    "Detectamos tu placa Ethernet '{}' ({}). Si conectás tu PS2 por cable directo, entrá a Configuración y usá 'Configurar cable directo (192.168.0.2)'. Si usás router, verificá el cable o Wi-Fi.",
+                    eth.friendly_name,
+                    eth.status_summary()
+                )
+            } else {
+                "Conectá la PC al router o a la PS2 mediante cable Ethernet o Wi-Fi y volvé a actualizar la red."
+                    .to_string()
+            };
             items.push(DiagnosticItem {
                 title: "Red detectada".to_string(),
                 state: CheckState::Error,
-                detail: "No se detectó ningún adaptador Ethernet o Wi-Fi disponible.".to_string(),
-                solution: Some(
-                    "Conectá la PC al router o a la PS2 mediante cable Ethernet o Wi-Fi y volvé a actualizar la red."
-                        .to_string(),
-                ),
+                detail: "No se detectó ningún adaptador Ethernet o Wi-Fi con IP LAN válida.".to_string(),
+                solution: Some(eth_hint),
             });
         }
     }
@@ -333,34 +347,80 @@ pub fn run_diagnostics(
         }
     });
 
-    // 8. Windows Firewall (TCP SMBv1 + UDP UDPFS)
-    match check_firewall_rules(
+    // 8. Windows Firewall (TCP SMBv1 + UDP UDPFS + Direct Cable Public-Profile check)
+    let base_fw = check_firewall_rules(
         settings.smb_port,
         settings.udpfs_port,
         settings.server_mode.uses_smb(),
         settings.server_mode.uses_udpfs(),
-    ) {
+    );
+    let direct_fw = check_direct_cable_firewall_rules(
+        settings.smb_port,
+        settings.udpfs_port,
+        settings.server_mode.uses_smb(),
+        settings.server_mode.uses_udpfs(),
+    );
+    let is_direct_eth = selected_adapter
+        .map(|a| a.kind == AdapterKind::Ethernet && a.gateway.is_none() && a.ipv4 == DIRECT_PS2_PC_IP)
+        .unwrap_or(false);
+    let active_cat = selected_adapter
+        .filter(|a| a.is_up)
+        .and_then(|a| query_adapter_network_category(&a.friendly_name));
+
+    match base_fw {
         FirewallStatus::Configured => {
-            items.push(DiagnosticItem {
-                title: "Firewall de Windows".to_string(),
-                state: CheckState::Ok,
-                detail: format!(
-                    "Reglas activas en perfil Privado (TCP {} / UDP {}).",
-                    settings.smb_port, settings.udpfs_port
-                ),
-                solution: None,
-            });
+            if is_direct_eth
+                && active_cat.as_deref() == Some("Public")
+                && !direct_fw.is_ok()
+            {
+                items.push(DiagnosticItem {
+                    title: "Firewall de Windows (Cable directo)".to_string(),
+                    state: CheckState::Warning,
+                    detail: "Windows clasificó el cable Ethernet directo como 'Red Pública (Red no identificada)', y la regla actual es solo para perfil Privado.".to_string(),
+                    solution: Some(
+                        "Andá a Configuración -> Cable Ethernet Directo PC <-> PS2 y presioná 'Configurar cable directo (192.168.0.2)' para permitir tráfico seguro desde la PS2 incluso en Red no identificada."
+                            .to_string(),
+                    ),
+                });
+            } else {
+                let extra = if direct_fw.is_ok() {
+                    " + reglas de cable directo (192.168.0.2)"
+                } else {
+                    ""
+                };
+                items.push(DiagnosticItem {
+                    title: "Firewall de Windows".to_string(),
+                    state: CheckState::Ok,
+                    detail: format!(
+                        "Reglas activas en perfil Privado (TCP {} / UDP {}){}.",
+                        settings.smb_port, settings.udpfs_port, extra
+                    ),
+                    solution: None,
+                });
+            }
         }
         other => {
-            items.push(DiagnosticItem {
-                title: "Firewall de Windows".to_string(),
-                state: CheckState::Error,
-                detail: other.label(),
-                solution: Some(
-                    "Presioná 'Configurar Firewall' para crear las reglas entrantes TCP/UDP en perfil Privado (un solo permiso UAC)."
-                        .to_string(),
-                ),
-            });
+            if is_direct_eth && direct_fw.is_ok() {
+                items.push(DiagnosticItem {
+                    title: "Firewall de Windows".to_string(),
+                    state: CheckState::Ok,
+                    detail: format!(
+                        "Reglas de cable directo activas para 192.168.0.2 (TCP {} / UDP {}).",
+                        settings.smb_port, settings.udpfs_port
+                    ),
+                    solution: None,
+                });
+            } else {
+                items.push(DiagnosticItem {
+                    title: "Firewall de Windows".to_string(),
+                    state: CheckState::Error,
+                    detail: other.label(),
+                    solution: Some(
+                        "Presioná 'Configurar Firewall' para crear las reglas entrantes TCP/UDP en perfil Privado (un solo permiso UAC)."
+                            .to_string(),
+                    ),
+                });
+            }
         }
     }
 

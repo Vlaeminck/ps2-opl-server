@@ -15,8 +15,10 @@
 2. Verificá que el archivo `portable.flag` esté junto a `PS2OPLServer.exe` (eso le indica al programa que guarde `config.toml` y los `logs/` dentro de esa misma carpeta).
 3. El paquete incluye además:
    - `OPNPS2LD-PS2OPLServer.ELF` (OPL Plug & Play para UDPFS).
-   - `ps2opl-udpfs-cli.exe` y `ps2opl-smb-cli.exe` (servidores de consola sin interfaz gráfica).
+   - `ps2opl-cli.exe` (CLI unificado Dual con asistente interactivo).
 4. Hacé doble clic en **`PS2OPLServer.exe`**.
+
+> **¿Conectás la PS2 por cable Ethernet directo a la PC (sin router)?** En **Configuración → Cable Ethernet Directo PC ↔ PS2 (1 clic)** podés preparar automáticamente la IP fija `192.168.0.2/24` y las reglas de Firewall para *"Red no identificada (Pública)"* con un solo permiso UAC (y restaurar DHCP cuando quieras).
 
 ## Opción 2: Instalador de Windows
 

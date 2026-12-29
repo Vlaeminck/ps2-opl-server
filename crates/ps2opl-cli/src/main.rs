@@ -1,6 +1,7 @@
 mod discovery;
 mod linux_net;
 mod ui;
+mod win_net;
 mod wizard;
 
 use std::io::Write;

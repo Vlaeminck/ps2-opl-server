@@ -13,3 +13,6 @@ ps2opl-smb = { path = "../ps2opl-smb" }
 ps2opl-udpfs = { path = "../ps2opl-udpfs" }
 crossbeam-channel = "0.5"
 chrono = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+ps2opl-sys = { path = "../ps2opl-sys" }
